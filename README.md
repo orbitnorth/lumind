@@ -7,9 +7,9 @@ TypeScript implementation of the pieces the evidence supports: an append-only le
 engine, duplicate/contradiction scorers, a quota-first context compiler with a manifest,
 utility-based retention with simulation, and a small web inspector for watching it work.
 
-No install is needed: Node 24+ (tested on Node 26) runs the TypeScript directly, and the only
-dependency is `node:sqlite` from the standard library. Everything is local - no network calls, no
-paid APIs, no cloud.
+The SDK, inspector and tests need no install: Node 24+ (tested on Node 26) runs the TypeScript
+directly, with `node:sqlite` from the standard library. The Next.js marketing site is the one part
+that needs `pnpm install`. The product itself is local - no network calls, no paid APIs, no cloud.
 
 ## How it works
 
@@ -40,11 +40,15 @@ top of it; nothing destructive happens without an explicit call.
 
 ```bash
 # from saas/lumind
-pnpm test                    # 34 tests, node:test
+pnpm test                    # 35 tests, node:test
 pnpm inspector               # inspector at http://localhost:3001
 pnpm example:support         # or: node examples/support-agent/index.ts
 pnpm example:coding
 pnpm example:research
+
+pnpm install                 # once, for the Next.js marketing site
+pnpm web                     # marketing site at http://localhost:3002
+pnpm web:build               # production build of the site
 ```
 
 ```ts
@@ -70,14 +74,18 @@ lm.close();
 
 | Path | What it is |
 | ---- | ---------- |
-| `packages/core/` | Types, SQLite ledger, policy engine, scorers, contradiction check, quota packer, manifest, retention simulation, adapter contract |
-| `packages/sdk/` | `createLumind({ dbPath, adapter?, clock?, policy?, cost? })` with `remember`, `recall`, `pack`, `inspect`, `forget`, `review`, `resolveReview`, `simulateRetention` |
-| `packages/mcp/` | MCP server over stdio exposing `memory_remember`, `memory_recall`, `memory_pack`, `memory_forget`, `memory_inspect` |
+| `apps/web/` | Next.js 16 marketing site (shadcn/ui, Tailwind, App Router): one page, the free plan, docs link (`pnpm web`) |
 | `apps/inspector/` | Local memory inspector: `node:http` JSON API + one static page with hash-routed screens (`pnpm inspector`) |
+| `packages/core/` | Types, SQLite ledger, policy engine, scorers, contradiction check, quota packer, manifest, retention simulation |
+| `packages/sdk/` | `createLumind({ dbPath, adapter?, clock?, policy?, cost? })` with `remember`, `recall`, `pack`, `inspect`, `forget`, `review`, `resolveReview`, `simulateRetention`, `list`, `ledger` |
+| `packages/adapters/` | Adapter contract, in-memory reference adapter, SQLite adapter |
+| `packages/mcp/` | MCP server over stdio exposing `memory_remember`, `memory_recall`, `memory_pack`, `memory_forget`, `memory_inspect` |
+| `packages/cli/`, `packages/config/` | Placeholders (README only) for later |
 | `docs/overview.html` | Self-contained visual overview of Lumind (inline CSS/SVG, opens by double-click) |
 | `examples/` | Three runnable agents using the SDK end-to-end |
-| `tests/` | `node:test` coverage of the write path, dedupe, contradiction, packer, manifest, forget, retention and the web API |
+| `tests/` | `node:test` coverage of the write path, dedupe, contradiction, packer, manifest, forget, retention, adapters, router and the web APIs |
 | `experiments/`, `results/` | The six earlier experiments and their raw JSON (unchanged) |
+| `MONOREPO.md` | The agreed monorepo layout, dependency direction and migration notes |
 | `FINDINGS.md`, `SAAS-PLAN.md`, `SDK-PLAN.md`, `ARCHITECTURE.md` | Research findings and the product/SDK/architecture plans |
 
 ## Examples: what each one demonstrates
@@ -191,6 +199,20 @@ Client configuration:
 
 Tools: `memory_remember`, `memory_recall`, `memory_pack`, `memory_forget`, `memory_inspect`.
 `tests/mcp.test.ts` drives the real server over stdio.
+
+## Marketing site (apps/web)
+
+One-page Next.js 16 site for Lumind: hero, how it works, plans (one free plan plus a partnerships
+card), questions and footer. No auth, no dashboard, no billing.
+
+```bash
+pnpm install    # once
+pnpm web        # http://localhost:3002
+pnpm web:build  # production build
+```
+
+The site is dark-only, responsive, reduced-motion aware and uses system font stacks (no remote
+fonts). `/docs/overview.html` serves the monorepo document at `docs/overview.html` without copying it.
 
 ## Web interface (memory inspector)
 
@@ -336,9 +358,9 @@ pnpm test        # node --test "tests/**/*.test.ts"
 Measured result on Node 26.5.0:
 
 ```text
-ℹ tests 34
+ℹ tests 35
 ℹ suites 0
-ℹ pass 34
+ℹ pass 35
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
