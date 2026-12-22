@@ -21,6 +21,9 @@
     "example:research": "node examples/research-agent/index.ts",
     "mcp": "node packages/mcp/src/server.ts",
     "inspector": "node apps/inspector/server.ts",
+    "web": "pnpm --filter web dev",
+    "web:build": "pnpm --filter web build",
+    "web:start": "pnpm --filter web start",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
