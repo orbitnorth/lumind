@@ -1,0 +1,121 @@
+{
+  "experiment": "e3-dedupe",
+  "generatedAt": "2026-12-22T04:23:57.465Z",
+  "synthetic": true,
+  "description": "500 synthetic records: 250 bases + 50 exact + 50 near + 50 semantic copies + 25 trap pairs. Pair-level precision/recall over all record pairs. Embedding is a hashed n-gram stand-in.",
+  "config": {
+    "records": 450,
+    "totalPairs": 101025,
+    "positives": 150,
+    "methods": [
+      "minhash-0.5",
+      "minhash-0.7",
+      "minhash-0.8",
+      "minhash-0.9",
+      "embed-0.8",
+      "embed-0.9",
+      "embed-0.95",
+      "exact-hash",
+      "cascade"
+    ]
+  },
+  "methods": [
+    {
+      "method": "minhash-0.5",
+      "detail": "MinHash Jaccard estimate threshold",
+      "tp": 132,
+      "fp": 58,
+      "fn": 18,
+      "precision": 0.695,
+      "recall": 0.88,
+      "f1": 0.776
+    },
+    {
+      "method": "minhash-0.7",
+      "detail": "MinHash Jaccard estimate threshold",
+      "tp": 66,
+      "fp": 0,
+      "fn": 84,
+      "precision": 1,
+      "recall": 0.44,
+      "f1": 0.611
+    },
+    {
+      "method": "minhash-0.8",
+      "detail": "MinHash Jaccard estimate threshold",
+      "tp": 54,
+      "fp": 0,
+      "fn": 96,
+      "precision": 1,
+      "recall": 0.36,
+      "f1": 0.529
+    },
+    {
+      "method": "minhash-0.9",
+      "detail": "MinHash Jaccard estimate threshold",
+      "tp": 54,
+      "fp": 0,
+      "fn": 96,
+      "precision": 1,
+      "recall": 0.36,
+      "f1": 0.529
+    },
+    {
+      "method": "embed-0.8",
+      "detail": "hashed n-gram cosine threshold (stand-in embedding)",
+      "tp": 150,
+      "fp": 8161,
+      "fn": 0,
+      "precision": 0.018,
+      "recall": 1,
+      "f1": 0.035
+    },
+    {
+      "method": "embed-0.9",
+      "detail": "hashed n-gram cosine threshold (stand-in embedding)",
+      "tp": 140,
+      "fp": 525,
+      "fn": 10,
+      "precision": 0.211,
+      "recall": 0.933,
+      "f1": 0.344
+    },
+    {
+      "method": "embed-0.95",
+      "detail": "hashed n-gram cosine threshold (stand-in embedding)",
+      "tp": 112,
+      "fp": 43,
+      "fn": 38,
+      "precision": 0.723,
+      "recall": 0.747,
+      "f1": 0.734
+    },
+    {
+      "method": "exact-hash",
+      "detail": "normalized exact match",
+      "tp": 54,
+      "fp": 0,
+      "fn": 96,
+      "precision": 1,
+      "recall": 0.36,
+      "f1": 0.529
+    },
+    {
+      "method": "cascade",
+      "detail": "exact OR (minhash>=0.8 AND embed>=0.85) OR embed>=0.95",
+      "tp": 112,
+      "fp": 43,
+      "fn": 38,
+      "precision": 0.723,
+      "recall": 0.747,
+      "f1": 0.734
+    }
+  ],
+  "edgeCases": {
+    "identicalShortStrings": 1,
+    "shortVsPunctuated": 1,
+    "numberOnlyDifference": 0.825,
+    "boilerplateOnly": 0.866
+  },
+  "verdict": "Best F1: minhash-0.5 (P 0.695, R 0.88). Exact hash recall 0.36; MinHash@0.8 P/R 1/0.36; embed@0.8 0.018/1; embed@0.95 0.723/0.747. Trap pairs (same template, different entity) are where embedding thresholds lose precision."
+}

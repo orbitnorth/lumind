@@ -1,0 +1,260 @@
+{
+  "experiment": "e2-retrieval",
+  "generatedAt": "2026-12-22T04:23:56.583Z",
+  "synthetic": true,
+  "description": "120 synthetic docs across 12 topics plus cross-topic distractors; 45 labeled queries of 4 types. Vector retrieval uses a hashed word+char-4gram embedding stand-in, not a neural embedding model.",
+  "config": {
+    "docs": 120,
+    "queries": 45,
+    "methods": [
+      "bm25",
+      "vector",
+      "rrf",
+      "rerank",
+      "mmr-0.5",
+      "mmr-0.6",
+      "mmr-0.7"
+    ],
+    "rrfK": 60,
+    "mmrLambdas": [
+      0.5,
+      0.6,
+      0.7
+    ]
+  },
+  "summary": [
+    {
+      "method": "bm25",
+      "p5": 0.289,
+      "r5": 0.667,
+      "dup5": 0.009,
+      "byType": {
+        "entity": {
+          "p5": 0.2,
+          "r5": 1,
+          "dup5": 0
+        },
+        "identifier": {
+          "p5": 0.2,
+          "r5": 1,
+          "dup5": 0
+        },
+        "paraphrase": {
+          "p5": 0.1,
+          "r5": 0.063,
+          "dup5": 0
+        },
+        "topical": {
+          "p5": 0.7,
+          "r5": 0.438,
+          "dup5": 0.04
+        }
+      }
+    },
+    {
+      "method": "vector",
+      "p5": 0.209,
+      "r5": 0.247,
+      "dup5": 0.009,
+      "byType": {
+        "entity": {
+          "p5": 0.08,
+          "r5": 0.4,
+          "dup5": 0
+        },
+        "identifier": {
+          "p5": 0,
+          "r5": 0,
+          "dup5": 0.03
+        },
+        "paraphrase": {
+          "p5": 0.02,
+          "r5": 0.013,
+          "dup5": 0
+        },
+        "topical": {
+          "p5": 0.8,
+          "r5": 0.5,
+          "dup5": 0.01
+        }
+      }
+    },
+    {
+      "method": "rrf",
+      "p5": 0.258,
+      "r5": 0.414,
+      "dup5": 0.007,
+      "byType": {
+        "entity": {
+          "p5": 0.16,
+          "r5": 0.8,
+          "dup5": 0
+        },
+        "identifier": {
+          "p5": 0.02,
+          "r5": 0.1,
+          "dup5": 0
+        },
+        "paraphrase": {
+          "p5": 0.06,
+          "r5": 0.038,
+          "dup5": 0
+        },
+        "topical": {
+          "p5": 0.84,
+          "r5": 0.525,
+          "dup5": 0.03
+        }
+      }
+    },
+    {
+      "method": "rerank",
+      "p5": 0.276,
+      "r5": 0.639,
+      "dup5": 0.009,
+      "byType": {
+        "entity": {
+          "p5": 0.2,
+          "r5": 1,
+          "dup5": 0
+        },
+        "identifier": {
+          "p5": 0.18,
+          "r5": 0.9,
+          "dup5": 0
+        },
+        "paraphrase": {
+          "p5": 0.06,
+          "r5": 0.038,
+          "dup5": 0
+        },
+        "topical": {
+          "p5": 0.7,
+          "r5": 0.438,
+          "dup5": 0.04
+        }
+      }
+    },
+    {
+      "method": "mmr-0.5",
+      "p5": 0.24,
+      "r5": 0.617,
+      "dup5": 0,
+      "byType": {
+        "entity": {
+          "p5": 0.2,
+          "r5": 1,
+          "dup5": 0
+        },
+        "identifier": {
+          "p5": 0.18,
+          "r5": 0.9,
+          "dup5": 0
+        },
+        "paraphrase": {
+          "p5": 0.02,
+          "r5": 0.013,
+          "dup5": 0
+        },
+        "topical": {
+          "p5": 0.58,
+          "r5": 0.363,
+          "dup5": 0
+        }
+      }
+    },
+    {
+      "method": "mmr-0.6",
+      "p5": 0.253,
+      "r5": 0.625,
+      "dup5": 0,
+      "byType": {
+        "entity": {
+          "p5": 0.2,
+          "r5": 1,
+          "dup5": 0
+        },
+        "identifier": {
+          "p5": 0.18,
+          "r5": 0.9,
+          "dup5": 0
+        },
+        "paraphrase": {
+          "p5": 0.02,
+          "r5": 0.013,
+          "dup5": 0
+        },
+        "topical": {
+          "p5": 0.64,
+          "r5": 0.4,
+          "dup5": 0
+        }
+      }
+    },
+    {
+      "method": "mmr-0.7",
+      "p5": 0.271,
+      "r5": 0.636,
+      "dup5": 0,
+      "byType": {
+        "entity": {
+          "p5": 0.2,
+          "r5": 1,
+          "dup5": 0
+        },
+        "identifier": {
+          "p5": 0.18,
+          "r5": 0.9,
+          "dup5": 0
+        },
+        "paraphrase": {
+          "p5": 0.02,
+          "r5": 0.013,
+          "dup5": 0
+        },
+        "topical": {
+          "p5": 0.72,
+          "r5": 0.45,
+          "dup5": 0
+        }
+      }
+    }
+  ],
+  "kSweep": [
+    {
+      "k": 3,
+      "bm25": 0.363,
+      "vector": 0.215,
+      "rrf": 0.281,
+      "rerank": 0.281
+    },
+    {
+      "k": 5,
+      "bm25": 0.289,
+      "vector": 0.209,
+      "rrf": 0.258,
+      "rerank": 0.258
+    },
+    {
+      "k": 10,
+      "bm25": 0.24,
+      "vector": 0.182,
+      "rrf": 0.211,
+      "rerank": 0.211
+    }
+  ],
+  "edgeCases": {
+    "typoQuery": "Pr0ject billing0",
+    "typoGoldRank": {
+      "bm25": 0,
+      "vector": 0,
+      "rrf": 0
+    },
+    "noMatchTopScores": {
+      "bm25": 0.223,
+      "vector": 0.416
+    },
+    "identicalDocsDupRate": 1
+  },
+  "verdict": "Best P@5: bm25 (0.289); best R@5: bm25 (0.667); lowest dup@5: mmr-0.5 (0). BM25 0.289/0.667, vector 0.209/0.247, RRF 0.258/0.414 (P/R). Vector is a hashed n-gram stand-in, not a real embedding model."
+}

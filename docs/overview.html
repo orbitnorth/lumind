@@ -1,0 +1,872 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Lumind - memory control plane for AI agents</title>
+<style>
+  :root {
+    --void: #f6f4ee;
+    --navy: #1d2b4d;
+    --panel: rgba(255, 255, 255, 0.66);
+    --panel-solid: #fffdf8;
+    --line: #d8d2c4;
+    --line-soft: #e7e2d6;
+    --text: #141a26;
+    --muted: #4a5468;
+    --dim: #5f6879;
+    --star: #8a5a00;
+    --star-soft: rgba(169, 118, 26, 0.1);
+    --blue: #24417c;
+    --green: #2f6b46;
+    --red: #9c2f2f;
+    --violet: #5b3f8f;
+    --mono: "Geist Mono", ui-monospace, SFMono-Regular, "SF Mono", Consolas, "Liberation Mono", monospace;
+    --sans: "Geist", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background:
+      radial-gradient(1100px 700px at 85% -10%, rgba(29, 43, 77, 0.09) 0%, transparent 60%),
+      radial-gradient(900px 700px at -10% 30%, rgba(169, 118, 26, 0.07) 0%, transparent 55%),
+      var(--void);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 15px;
+    line-height: 1.65;
+    letter-spacing: -0.01em;
+    -webkit-font-smoothing: antialiased;
+  }
+  ::selection { background: rgba(169, 118, 26, 0.22); }
+
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 28px; }
+
+  a { color: var(--blue); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  /* ---------------------------------------------------------------- hero */
+  .hero { padding: 88px 0 56px; position: relative; }
+  .kicker {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    color: var(--star);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .kicker svg { width: 13px; height: 13px; }
+  .kicker svg path { fill: #a9761a; }
+  h1 {
+    font-size: clamp(38px, 5.6vw, 58px);
+    line-height: 1.06;
+    letter-spacing: -0.035em;
+    font-weight: 650;
+    margin: 20px 0 22px;
+    max-width: 20ch;
+  }
+  h1 em { font-style: normal; color: var(--star); }
+  .lede { font-size: 17.5px; color: var(--muted); max-width: 66ch; margin: 0; }
+  .hero-meta { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 26px; }
+  .tag {
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 4px 11px;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--muted);
+    background: rgba(255, 255, 255, 0.7);
+  }
+  .tag b { color: var(--text); font-weight: 500; }
+
+  .toc {
+    display: flex;
+    gap: 6px 18px;
+    flex-wrap: wrap;
+    margin-top: 38px;
+    padding-top: 18px;
+    border-top: 1px solid var(--line-soft);
+    font-family: var(--mono);
+    font-size: 11px;
+  }
+  .toc a { color: var(--muted); }
+  .toc a:hover { color: var(--star); text-decoration: none; }
+  .toc span { color: var(--dim); }
+
+  /* ------------------------------------------------------------- sections */
+  .doc-section { padding: 54px 0; border-top: 1px solid var(--line-soft); scroll-margin-top: 20px; }
+  .section-head { display: flex; align-items: baseline; gap: 16px; margin-bottom: 10px; }
+  .section-num { font-family: var(--mono); font-size: 11.5px; color: var(--star); }
+  h2 { font-size: 27px; letter-spacing: -0.025em; margin: 0; font-weight: 620; }
+  .section-intro { color: var(--muted); max-width: 74ch; margin: 0 0 24px; font-size: 15px; }
+  h3 { font-size: 14px; margin: 0 0 6px; letter-spacing: -0.01em; }
+  p { margin: 0 0 14px; }
+  .muted { color: var(--muted); }
+  .mono { font-family: var(--mono); }
+
+  /* ---------------------------------------------------------------- cards */
+  .card-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(225px, 1fr)); gap: 12px; margin: 18px 0; }
+  .card {
+    border: 1px solid var(--line-soft);
+    border-radius: 14px;
+    padding: 16px 18px;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.85), rgba(250, 248, 242, 0.9));
+    box-shadow: 0 1px 2px rgba(20, 26, 38, 0.04);
+  }
+  .card p { margin: 0; color: var(--muted); font-size: 13px; }
+  .card .label {
+    display: block;
+    font-family: var(--mono);
+    font-size: 9.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: var(--star);
+    margin-bottom: 7px;
+  }
+
+  /* -------------------------------------------------------------- diagrams */
+  figure.diagram {
+    margin: 20px 0;
+    padding: 16px;
+    border: 1px solid var(--line-soft);
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.55);
+  }
+  figure.diagram svg { display: block; width: 100%; height: auto; }
+  figcaption { margin-top: 10px; font-size: 12px; color: var(--dim); }
+  figcaption b { color: var(--muted); font-weight: 500; }
+
+  .d-box { fill: #fffdf8; stroke: #8f8878; stroke-width: 1; }
+  .d-box-accent { fill: #eef2f9; stroke: #7d8ba6; stroke-width: 1; }
+  .d-box-soft { fill: rgba(255, 255, 255, 0.55); stroke: #c9c2b3; stroke-width: 1; stroke-dasharray: 5 5; }
+  .d-box-star { fill: #fdf7e8; stroke: #b08d3c; stroke-width: 1; }
+  .d-label { fill: #141a26; font-family: var(--sans); font-size: 12px; font-weight: 600; }
+  .d-label-sm { fill: #141a26; font-family: var(--sans); font-size: 10.5px; font-weight: 600; }
+  .d-sub { fill: #4a5468; font-family: var(--mono); font-size: 9.5px; }
+  .d-note { fill: #5f6879; font-family: var(--mono); font-size: 9px; }
+  .d-arrow { fill: #52627f; }
+  .d-line { stroke: #6f7a8e; stroke-width: 1.2; fill: none; }
+  .d-line-dashed { stroke: #6f7a8e; stroke-width: 1.2; fill: none; stroke-dasharray: 4 4; }
+  .d-star { fill: #a9761a; }
+
+  /* ---------------------------------------------------------------- tables */
+  .table-wrap { overflow-x: auto; margin: 18px 0; border: 1px solid var(--line-soft); border-radius: 14px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+  tr:last-child td { border-bottom: none; }
+  th {
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 9.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.09em;
+    font-weight: 500;
+    background: rgba(29, 43, 77, 0.05);
+  }
+  td.num { font-family: var(--mono); color: var(--star); white-space: nowrap; }
+  td.mono { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+
+  /* ------------------------------------------------------------- evidence */
+  .evidence-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; margin: 18px 0; }
+  .evidence {
+    border: 1px solid var(--line-soft);
+    border-left: 2px solid rgba(169, 118, 26, 0.55);
+    border-radius: 12px;
+    padding: 15px 17px;
+    background: rgba(255, 255, 255, 0.55);
+  }
+  .evidence .metric { font-family: var(--mono); font-size: 19px; color: var(--star); letter-spacing: -0.02em; }
+  .evidence h3 { margin: 6px 0 6px; font-size: 13.5px; }
+  .evidence p { margin: 0; color: var(--muted); font-size: 12.5px; }
+  .evidence .src { display: block; margin-top: 9px; font-family: var(--mono); font-size: 9.5px; color: var(--dim); text-transform: uppercase; letter-spacing: 0.08em; }
+
+  /* -------------------------------------------------------------- features */
+  .feature-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(235px, 1fr)); gap: 10px; margin: 18px 0; }
+  .feature {
+    border: 1px solid var(--line-soft);
+    border-radius: 12px;
+    padding: 13px 15px;
+    background: rgba(255, 255, 255, 0.55);
+  }
+  .feature h3 { font-size: 12.5px; margin-bottom: 3px; display: flex; align-items: center; gap: 7px; }
+  .feature h3 .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--star); box-shadow: 0 0 0 3px rgba(169, 118, 26, 0.12); }
+  .feature p { margin: 0; color: var(--muted); font-size: 12px; }
+
+  /* ----------------------------------------------------------------- code */
+  .code-block { margin: 18px 0; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: #f3f0e7; }
+  .code-head {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 15px;
+    border-bottom: 1px solid var(--line-soft);
+    background: rgba(29, 43, 77, 0.05);
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--dim);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+  }
+  .code-head b { color: var(--muted); font-weight: 500; }
+  pre { margin: 0; padding: 16px 18px; overflow-x: auto; font-family: var(--mono); font-size: 12px; line-height: 1.7; color: #1a2130; }
+  code { font-family: var(--mono); }
+  .com { color: #6b6252; font-style: italic; }
+  .str { color: #2f6b46; }
+  .kw { color: #7a4c00; }
+  .fn { color: #24417c; }
+
+  .callout {
+    border-left: 2px solid var(--star);
+    background: var(--star-soft);
+    border-radius: 0 12px 12px 0;
+    padding: 12px 16px;
+    margin: 18px 0;
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .callout b { color: var(--text); font-weight: 600; }
+
+  .usecase-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px; margin: 18px 0; }
+  .usecase { border: 1px solid var(--line-soft); border-radius: 14px; padding: 16px 18px; background: rgba(255, 255, 255, 0.5); }
+  .usecase p { margin: 0 0 10px; color: var(--muted); font-size: 12.5px; }
+  .usecase .cmd { font-family: var(--mono); font-size: 10.5px; color: var(--star); background: rgba(169, 118, 26, 0.08); border: 1px solid rgba(169, 118, 26, 0.25); border-radius: 7px; padding: 3px 8px; display: inline-block; }
+
+  /* ---------------------------------------------------------------- footer */
+  .doc-footer { border-top: 1px solid var(--line-soft); padding: 48px 0 64px; margin-top: 20px; }
+  .footer-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 28px; margin-bottom: 28px; }
+  .footer-grid h3 { font-family: var(--mono); font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.12em; color: var(--star); margin-bottom: 10px; }
+  .doc-links { list-style: none; margin: 0; padding: 0; font-family: var(--mono); font-size: 12px; }
+  .doc-links li { margin-bottom: 5px; }
+  .doc-links a { color: var(--muted); }
+  .doc-links a:hover { color: var(--star); }
+  .colophon { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; color: var(--dim); font-family: var(--mono); font-size: 10.5px; border-top: 1px solid var(--line-soft); padding-top: 18px; }
+
+  @media (max-width: 720px) {
+    .wrap { padding: 0 18px; }
+    .hero { padding: 56px 0 36px; }
+    .doc-section { padding: 38px 0; }
+    .section-head { gap: 10px; }
+    h2 { font-size: 22px; }
+  }
+
+  /* ---------------------------------------------------------------- print */
+  @media print {
+    :root {
+      --void: #fff;
+      --text: #000;
+      --muted: #333;
+      --dim: #555;
+      --line: #999;
+      --line-soft: #ccc;
+      --star: #6b4500;
+      --star-soft: #f6f1e2;
+      --blue: #12305e;
+      --panel-solid: #fff;
+      --panel: #fff;
+    }
+    body { background: #fff; color: #000; font-size: 10.5pt; }
+    .toc { display: none; }
+    .hero { padding: 12px 0 18px; }
+    h1 { font-size: 26pt; }
+    .lede { font-size: 11pt; }
+    h2 { page-break-after: avoid; }
+    .doc-section { padding: 18px 0; border-top-color: #ccc; page-break-inside: auto; }
+    .card, .diagram, .feature, .evidence, .usecase, .table-wrap, .code-block, pre, table, svg { page-break-inside: avoid; }
+    figure.diagram, .card, .feature, .evidence, .usecase, .code-block { background: #fff; border-color: #aaa; box-shadow: none; }
+    pre { white-space: pre-wrap; color: #000; background: #fff; }
+    .code-head { background: #eee; color: #333; }
+    .com { color: #555; }
+    .str { color: #14502a; }
+    .kw { color: #5a3800; }
+    .fn { color: #12305e; }
+    .d-box, .d-box-soft, .d-box-accent, .d-box-star { fill: #fff; }
+    .d-box { stroke: #666; }
+    .d-box-accent { stroke: #556; }
+    .d-box-star { stroke: #8a6a1a; }
+    .d-box-soft { stroke: #aaa; }
+    .d-label, .d-label-sm { fill: #000; }
+    .d-sub { fill: #333; }
+    .d-note { fill: #555; }
+    .d-arrow { fill: #444; }
+    .d-line, .d-line-dashed { stroke: #666; }
+    .kicker svg path { fill: #6b4500; }
+    .tag { border-color: #999; color: #222; background: #fff; }
+    a { color: #000; text-decoration: underline; }
+  }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="kicker">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1.5 14.6 9.4 22.5 12 14.6 14.6 12 22.5 9.4 14.6 1.5 12 9.4 9.4Z" fill="#f4c96b"/></svg>
+      Lumind · memory control plane for AI agents
+    </div>
+    <h1>Memory for AI agents that you can <em>inspect</em>, <em>budget</em> and <em>trust</em>.</h1>
+    <p class="lede">
+      Lumind is a local-first memory layer for agents: an append-only ledger with provenance, a
+      policy engine, duplicate and contradiction scorers, and a context compiler that packs what
+      matters into a token budget - then returns a manifest of exactly what it chose and what it cost.
+    </p>
+    <div class="hero-meta">
+      <span class="tag"><b>6</b> experiments</span>
+      <span class="tag"><b>34</b> tests passing</span>
+      <span class="tag"><b>5</b> MCP tools</span>
+      <span class="tag"><b>6</b> web inspector screens</span>
+      <span class="tag">SQLite ledger · <b>zero</b> runtime dependencies</span>
+    </div>
+    <nav class="toc" aria-label="Contents">
+      <span>Contents</span>
+      <a href="#what">01 · What Lumind is</a>
+      <a href="#structure">02 · Structure</a>
+      <a href="#how">03 · How it works</a>
+      <a href="#why">04 · Why this shape</a>
+      <a href="#features">05 · Features</a>
+      <a href="#use">06 · How it can be used</a>
+      <a href="#sdk">07 · SDK demo</a>
+      <a href="#footer">08 · Real vs simulated</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+
+<!-- ================================================================ 01 -->
+<section class="doc-section" id="what">
+  <div class="wrap">
+    <div class="section-head"><span class="section-num">01</span><h2>What Lumind is</h2></div>
+    <p class="section-intro">
+      Most agent memory is an opaque vector store: things go in, similar things come out, and nobody
+      can say why a memory was kept, whether it is still true, or what it cost to include.
+    </p>
+    <p>
+      Lumind is the control plane around that store. Every memory is a record with a scope, a
+      source, a validity window and a status - written through a policy gate and appended to a
+      ledger that keeps the history. On read, Lumind ranks candidates, suppresses facts a newer
+      source has contradicted, and packs the survivors into quota sections under a token budget.
+      The result always comes with a <b>manifest</b>: tokens used, estimated cost, and a reason for
+      every item included or excluded.
+    </p>
+    <p class="muted">
+      The MVP in this repository runs entirely locally on SQLite and Node's standard library. The
+      hosted control plane described in the architecture is the agreed shape for the paid product;
+      it is not built here, and this document does not pretend otherwise.
+    </p>
+  </div>
+</section>
+
+<!-- ================================================================ 02 -->
+<section class="doc-section" id="structure">
+  <div class="wrap">
+    <div class="section-head"><span class="section-num">02</span><h2>Structure</h2></div>
+    <p class="section-intro">
+      Local-first SDK, hosted control plane. The ledger is the source of truth; adapters, indexes
+      and dashboards are rebuildable projections on top of it.
+    </p>
+
+    <figure class="diagram">
+      <svg viewBox="0 0 960 440" role="img" aria-labelledby="arch-title">
+        <title id="arch-title">Lumind architecture: agent or MCP client talks to a local-first runtime holding the core, the SQLite ledger, adapters, an MCP server and the web inspector; the hosted control plane is a planned sync target.</title>
+        <defs>
+          <marker id="arrow-arch" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 0 L 10 5 L 0 10 z" class="d-arrow"/>
+          </marker>
+        </defs>
+
+        <rect x="378" y="12" width="204" height="42" rx="10" class="d-box-star"/>
+        <text x="480" y="38" text-anchor="middle" class="d-label">Agent / MCP client</text>
+        <line x1="480" y1="54" x2="480" y2="76" class="d-line" marker-end="url(#arrow-arch)"/>
+
+        <rect x="28" y="80" width="596" height="330" rx="16" class="d-box-soft"/>
+        <text x="44" y="101" class="d-note">LOCAL-FIRST RUNTIME · THIS REPO</text>
+
+        <rect x="44" y="116" width="272" height="92" rx="10" class="d-box"/>
+        <text x="56" y="137" class="d-label">core</text>
+        <text x="56" y="155" class="d-sub">ledger · policy engine</text>
+        <text x="56" y="171" class="d-sub">scorers · packer · manifest</text>
+        <text x="56" y="187" class="d-sub">retention simulation</text>
+
+        <rect x="344" y="116" width="264" height="92" rx="10" class="d-box-accent"/>
+        <text x="356" y="137" class="d-label">SQLite ledger</text>
+        <text x="356" y="155" class="d-sub">append-only events</text>
+        <text x="356" y="171" class="d-sub">current-state rows</text>
+        <text x="356" y="187" class="d-sub">versions · reviews · retrievals</text>
+
+        <line x1="316" y1="162" x2="340" y2="162" class="d-line" marker-end="url(#arrow-arch)"/>
+
+        <rect x="44" y="230" width="272" height="60" rx="10" class="d-box"/>
+        <text x="56" y="252" class="d-label">adapter mirror (optional)</text>
+        <text x="56" y="270" class="d-sub">contract + in-memory reference</text>
+
+        <rect x="344" y="230" width="126" height="60" rx="10" class="d-box"/>
+        <text x="356" y="252" class="d-label">MCP server</text>
+        <text x="356" y="270" class="d-sub">5 tools · stdio</text>
+
+        <rect x="482" y="230" width="126" height="60" rx="10" class="d-box"/>
+        <text x="494" y="252" class="d-label">web inspector</text>
+        <text x="494" y="270" class="d-sub">6 screens</text>
+
+        <text x="44" y="362" class="d-note">The ledger is the source of truth.</text>
+        <text x="44" y="378" class="d-note">Adapters and indexes are rebuildable projections.</text>
+
+        <rect x="676" y="80" width="256" height="270" rx="16" class="d-box-soft"/>
+        <text x="692" y="102" class="d-note">HOSTED CONTROL PLANE · PLANNED</text>
+        <text x="692" y="132" class="d-sub">Postgres + pgvector</text>
+        <text x="692" y="154" class="d-sub">API daemon (REST + WS)</text>
+        <text x="692" y="176" class="d-sub">async workers</text>
+        <text x="692" y="198" class="d-sub">dashboard · eval harness</text>
+        <text x="692" y="220" class="d-sub">cost meter</text>
+        <text x="692" y="264" class="d-note">Not part of this MVP:</text>
+        <text x="692" y="280" class="d-note">the repo runs fully local.</text>
+
+        <line x1="624" y1="330" x2="672" y2="330" class="d-line-dashed" marker-end="url(#arrow-arch)"/>
+        <text x="628" y="318" class="d-note">sync (paid)</text>
+      </svg>
+      <figcaption><b>Figure 1.</b> The local runtime is what this repository ships. The hosted control plane is the planned paid sync target (see <span class="mono">ARCHITECTURE.md</span>).</figcaption>
+    </figure>
+
+    <div class="card-grid">
+      <div class="card"><span class="label">packages/core</span><h3>Ledger and primitives</h3><p>Types, SQLite ledger, policy engine, scorers, contradiction check, quota packer, manifest, retention simulation, adapter contract.</p></div>
+      <div class="card"><span class="label">packages/sdk</span><h3>createLumind</h3><p><span class="mono">remember · recall · pack · inspect · forget · review · resolveReview · simulateRetention</span>, plus <span class="mono">list</span> and <span class="mono">ledger</span> for inspectors.</p></div>
+      <div class="card"><span class="label">packages/mcp</span><h3>MCP server</h3><p>Minimal JSON-RPC over stdio exposing the same tools: <span class="mono">memory_remember</span>, <span class="mono">memory_recall</span>, <span class="mono">memory_pack</span>, <span class="mono">memory_forget</span>, <span class="mono">memory_inspect</span>.</p></div>
+      <div class="card"><span class="label">apps/web</span><h3>Inspector</h3><p>Dependency-free <span class="mono">node:http</span> JSON API and one static page with hash-routed screens: overview, agents, run, memories, pack, ledger.</p></div>
+      <div class="card"><span class="label">adapters</span><h3>Replaceable persistence</h3><p>An adapter contract plus an in-memory reference adapter. pgvector and Mem0 adapters are planned, not shipped.</p></div>
+      <div class="card"><span class="label">examples</span><h3>Three runnable agents</h3><p>Support, coding and research agents that use the SDK end to end and print real output.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================ 03 -->
+<section class="doc-section" id="how">
+  <div class="wrap">
+    <div class="section-head"><span class="section-num">03</span><h2>How it works</h2></div>
+    <p class="section-intro">
+      Two paths, one rule: nothing destructive happens automatically. Writes append; reads select
+      and explain.
+    </p>
+
+    <h3 class="mono" style="color: var(--star); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; margin-bottom: 4px;">Write path</h3>
+    <figure class="diagram">
+      <svg viewBox="0 0 960 250" role="img" aria-labelledby="write-title">
+        <title id="write-title">Write pipeline: normalize, PII scan, dedupe, contradiction check, quality score, policy gate, ledger append, adapter write.</title>
+        <defs>
+          <marker id="arrow-write" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 0 L 10 5 L 0 10 z" class="d-arrow"/>
+          </marker>
+        </defs>
+
+        <rect x="23" y="44" width="102" height="64" rx="9" class="d-box"/>
+        <text x="32" y="60" class="d-note">01</text>
+        <text x="32" y="80" class="d-label-sm">Normalize</text>
+        <text x="32" y="96" class="d-sub">trim · scope</text>
+
+        <rect x="139" y="44" width="102" height="64" rx="9" class="d-box"/>
+        <text x="148" y="60" class="d-note">02</text>
+        <text x="148" y="80" class="d-label-sm">PII scan</text>
+        <text x="148" y="96" class="d-sub">mask or flag</text>
+
+        <rect x="255" y="44" width="102" height="64" rx="9" class="d-box"/>
+        <text x="264" y="60" class="d-note">03</text>
+        <text x="264" y="80" class="d-label-sm">Dedupe</text>
+        <text x="264" y="96" class="d-sub">hash · MinHash</text>
+
+        <rect x="371" y="44" width="102" height="64" rx="9" class="d-box"/>
+        <text x="380" y="60" class="d-note">04</text>
+        <text x="380" y="80" class="d-label-sm">Contradiction</text>
+        <text x="380" y="96" class="d-sub">rules + gate</text>
+
+        <rect x="487" y="44" width="102" height="64" rx="9" class="d-box"/>
+        <text x="496" y="60" class="d-note">05</text>
+        <text x="496" y="80" class="d-label-sm">Quality</text>
+        <text x="496" y="96" class="d-sub">composite 0..1</text>
+
+        <rect x="603" y="44" width="102" height="64" rx="9" class="d-box"/>
+        <text x="612" y="60" class="d-note">06</text>
+        <text x="612" y="80" class="d-label-sm">Policy gate</text>
+        <text x="612" y="96" class="d-sub">TTL · hold</text>
+
+        <rect x="719" y="44" width="102" height="64" rx="9" class="d-box-accent"/>
+        <text x="728" y="60" class="d-note">07</text>
+        <text x="728" y="80" class="d-label-sm">Ledger append</text>
+        <text x="728" y="96" class="d-sub">append-only</text>
+
+        <rect x="835" y="44" width="102" height="64" rx="9" class="d-box"/>
+        <text x="844" y="60" class="d-note">08</text>
+        <text x="844" y="80" class="d-label-sm">Adapter write</text>
+        <text x="844" y="96" class="d-sub">optional</text>
+
+        <line x1="125" y1="76" x2="135" y2="76" class="d-line" marker-end="url(#arrow-write)"/>
+        <line x1="241" y1="76" x2="251" y2="76" class="d-line" marker-end="url(#arrow-write)"/>
+        <line x1="357" y1="76" x2="367" y2="76" class="d-line" marker-end="url(#arrow-write)"/>
+        <line x1="473" y1="76" x2="483" y2="76" class="d-line" marker-end="url(#arrow-write)"/>
+        <line x1="589" y1="76" x2="599" y2="76" class="d-line" marker-end="url(#arrow-write)"/>
+        <line x1="705" y1="76" x2="715" y2="76" class="d-line" marker-end="url(#arrow-write)"/>
+        <line x1="821" y1="76" x2="831" y2="76" class="d-line" marker-end="url(#arrow-write)"/>
+
+        <line x1="306" y1="108" x2="306" y2="122" class="d-line"/>
+        <text x="255" y="137" class="d-note">duplicate returns</text>
+        <text x="255" y="150" class="d-note">the existing memory</text>
+
+        <line x1="422" y1="108" x2="422" y2="146" class="d-line"/>
+        <text x="371" y="161" class="d-note">edge + review item;</text>
+        <text x="371" y="174" class="d-note">never auto-invalidates</text>
+
+        <line x1="654" y1="108" x2="654" y2="122" class="d-line"/>
+        <text x="603" y="137" class="d-note">deny throws;</text>
+        <text x="603" y="150" class="d-note">nothing is written</text>
+
+        <line x1="770" y1="108" x2="770" y2="146" class="d-line"/>
+        <text x="719" y="161" class="d-note">source of truth;</text>
+        <text x="719" y="174" class="d-note">projections rebuild</text>
+
+        <text x="23" y="225" class="d-note">Every step is recorded: policy_decisions · reviews · memory_edges · ledger_events.</text>
+      </svg>
+      <figcaption><b>Figure 2.</b> Write path. Dedupe and contradiction produce review items, never merges or invalidation. The adapter is mirrored after the ledger commit.</figcaption>
+    </figure>
+
+    <h3 class="mono" style="color: var(--star); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; margin: 30px 0 4px;">Read path</h3>
+    <figure class="diagram">
+      <svg viewBox="0 0 960 280" role="img" aria-labelledby="read-title">
+        <title id="read-title">Read pipeline: query, hybrid retrieval from BM25 and vector paths, conditional RRF, rerank, contradiction suppression, quota-first packer, context plus manifest.</title>
+        <defs>
+          <marker id="arrow-read" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 0 L 10 5 L 0 10 z" class="d-arrow"/>
+          </marker>
+        </defs>
+
+        <rect x="140" y="14" width="96" height="30" rx="8" class="d-box"/>
+        <text x="188" y="33" text-anchor="middle" class="d-sub">BM25 path</text>
+        <rect x="248" y="14" width="96" height="30" rx="8" class="d-box"/>
+        <text x="296" y="33" text-anchor="middle" class="d-sub">vector path</text>
+        <line x1="188" y1="44" x2="200" y2="80" class="d-line" marker-end="url(#arrow-read)"/>
+        <line x1="296" y1="44" x2="252" y2="80" class="d-line" marker-end="url(#arrow-read)"/>
+
+        <rect x="35" y="84" width="116" height="68" rx="9" class="d-box"/>
+        <text x="47" y="112" class="d-label-sm">Query</text>
+        <text x="47" y="130" class="d-sub">scope · budget</text>
+
+        <rect x="164" y="84" width="116" height="68" rx="9" class="d-box"/>
+        <text x="176" y="112" class="d-label-sm">Retrieval</text>
+        <text x="176" y="130" class="d-sub">BM25 + cosine</text>
+
+        <rect x="293" y="84" width="116" height="68" rx="9" class="d-box"/>
+        <text x="305" y="112" class="d-label-sm">RRF</text>
+        <text x="305" y="130" class="d-sub">conditional</text>
+
+        <rect x="422" y="84" width="116" height="68" rx="9" class="d-box"/>
+        <text x="434" y="112" class="d-label-sm">Rerank</text>
+        <text x="434" y="130" class="d-sub">heuristic</text>
+
+        <rect x="551" y="84" width="116" height="68" rx="9" class="d-box"/>
+        <text x="563" y="112" class="d-label-sm">Suppression</text>
+        <text x="563" y="130" class="d-sub">newer wins</text>
+
+        <rect x="680" y="84" width="116" height="68" rx="9" class="d-box-accent"/>
+        <text x="692" y="112" class="d-label-sm">Quota packer</text>
+        <text x="692" y="130" class="d-sub">sections first</text>
+
+        <rect x="809" y="84" width="116" height="68" rx="9" class="d-box-star"/>
+        <text x="821" y="112" class="d-label-sm">Context</text>
+        <text x="821" y="130" class="d-sub">+ manifest</text>
+
+        <line x1="151" y1="118" x2="160" y2="118" class="d-line" marker-end="url(#arrow-read)"/>
+        <line x1="280" y1="118" x2="289" y2="118" class="d-line" marker-end="url(#arrow-read)"/>
+        <line x1="409" y1="118" x2="418" y2="118" class="d-line" marker-end="url(#arrow-read)"/>
+        <line x1="538" y1="118" x2="547" y2="118" class="d-line" marker-end="url(#arrow-read)"/>
+        <line x1="667" y1="118" x2="676" y2="118" class="d-line" marker-end="url(#arrow-read)"/>
+        <line x1="796" y1="118" x2="805" y2="118" class="d-line" marker-end="url(#arrow-read)"/>
+
+        <line x1="222" y1="152" x2="222" y2="164" class="d-line"/>
+        <text x="164" y="179" class="d-note">two paths, scored</text>
+
+        <line x1="351" y1="152" x2="351" y2="164" class="d-line"/>
+        <text x="293" y="179" class="d-note">only if both strong</text>
+
+        <line x1="480" y1="152" x2="480" y2="164" class="d-line"/>
+        <text x="422" y="179" class="d-note">order by score</text>
+
+        <line x1="609" y1="152" x2="609" y2="164" class="d-line"/>
+        <text x="551" y="179" class="d-note">newer wins</text>
+
+        <line x1="738" y1="152" x2="738" y2="164" class="d-line"/>
+        <text x="680" y="179" class="d-note">quota first</text>
+
+        <line x1="867" y1="152" x2="867" y2="164" class="d-line"/>
+        <text x="809" y="179" class="d-note">receipt for every read</text>
+
+        <text x="35" y="218" class="d-note">Suppression removes an older item from THIS context only; it stays active in the ledger.</text>
+        <text x="35" y="236" class="d-note">Placement defaults to sandwich: strongest items at both ends, because the middle was worst in E5.</text>
+        <text x="35" y="254" class="d-note">Retrieval depth is a budget decision: BM25 precision falls as k grows (E2).</text>
+      </svg>
+      <figcaption><b>Figure 3.</b> Read path. Hybrid retrieval is conditional, contradictions are suppressed only in context, and every read emits a manifest.</figcaption>
+    </figure>
+
+    <div class="card-grid">
+      <div class="card"><span class="label">Write invariants</span><h3>Idempotent and non-destructive</h3><p>A stable content hash plus scope makes retries safe. Near-duplicates and contradictions create review items and edges; they never merge, delete or invalidate on their own.</p></div>
+      <div class="card"><span class="label">Read invariants</span><h3>Budgeted and explained</h3><p>Quota sections are filled first, leftover goes to relevance, and placement puts the strongest items at the ends. The manifest lists tokens, cost and a reason per item in or out.</p></div>
+      <div class="card"><span class="label">Retention</span><h3>Simulated, never automatic</h3><p>Utility = recency + quality-gated frequency + importance. A simulation reports what would be kept or forgotten before anything is applied. There is no default decay.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================ 04 -->
+<section class="doc-section" id="why">
+  <div class="wrap">
+    <div class="section-head"><span class="section-num">04</span><h2>Why this structure and approach</h2></div>
+    <p class="section-intro">
+      Each design choice traces to an experiment or an explicit research finding. Where the evidence
+      is weak, the choice says so. All experiment data is synthetic; E5 accuracy is simulated from a
+      disclosed model and E6 is an explicit cost model - see <span class="mono">FINDINGS.md</span>.
+    </p>
+
+    <div class="evidence-grid">
+      <div class="evidence">
+        <div class="metric">0.724 vs 0.496</div>
+        <h3>Long context is a strong baseline</h3>
+        <p>Memory must win on tokens, latency and cost, not just recall. At a 1k budget the quota pack scored a simulated 0.724 reader accuracy versus 0.496 for full context - full context has the needle but pays the length penalty.</p>
+        <span class="src">E5 · simulated accuracy · FINDINGS.md</span>
+      </div>
+      <div class="evidence">
+        <div class="metric">1.00 vs 0.50</div>
+        <h3>Semantic control beats retrieval depth</h3>
+        <p>Quota sections kept the needle 100% of the time at a 1k budget; plain top-k kept it half the time. Fusion is not a free win: with a weak dense path, RRF scored P@5 0.258 against BM25's 0.289.</p>
+        <span class="src">E5 needle inclusion · E2 retrieval · FINDINGS.md</span>
+      </div>
+      <div class="evidence">
+        <div class="metric">9/9 cells</div>
+        <h3>Utility retention, not decay</h3>
+        <p>Utility-based retention won retained-useful in all 9 regime x capacity cells. Under a poison flood, Ebbinghaus decay ended up 83.7% junk versus 3.0% for utility, because repeated junk accesses inflate "strength".</p>
+        <span class="src">E1 retention · FINDINGS.md</span>
+      </div>
+      <div class="evidence">
+        <div class="metric">0.800 / 0.511 / 0.730</div>
+        <h3>Quota-first, placement-aware packing</h3>
+        <p>Placement matters: start 0.800, middle 0.511, end 0.730 - the lost-in-the-middle direction. The packer reserves quota sections before relevance fill and defaults to putting the strongest items at both ends.</p>
+        <span class="src">E5 placement · FINDINGS.md</span>
+      </div>
+      <div class="evidence">
+        <div class="metric">turn 24 -&gt; 109</div>
+        <h3>Prompt-cache-aware cost</h3>
+        <p>With prompt caching the 50/300 configuration's break-even moved from turn 24 to 109. Across 36 configurations, 100-turn savings ranged from -563.9% to +97%: the same product can be a huge win or a huge loss. Cost is displayed per configuration, never claimed.</p>
+        <span class="src">E6 cost model · FINDINGS.md</span>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Experiment</th><th>Headline measurement</th><th>What it changed in the product</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>E1 · retention</td><td class="num">utility won 9/9; Ebbinghaus 83.7% poison</td><td>Utility + policy retention, no default decay; simulate before applying.</td></tr>
+          <tr><td>E2 · retrieval</td><td class="num">BM25 P@5 0.289 &gt; RRF 0.258</td><td>Hybrid retrieval is conditional, behind a per-path quality check.</td></tr>
+          <tr><td>E3 · dedupe</td><td class="num">best F1 0.776; embedding@0.8 precision 0.018</td><td>Review-only cascade; never auto-merge. Default cosine threshold 0.95.</td></tr>
+          <tr><td>E4 · contradiction</td><td class="num">0.778 detection at 0.500 FP</td><td>Review queue with a heuristic check; never automatic invalidation.</td></tr>
+          <tr><td>E5 · packing</td><td class="num">needle 1.00 vs 0.50 at 1k; middle 0.511</td><td>Quota-first sections and placement; MMR off by default at tight budgets.</td></tr>
+          <tr><td>E6 · cost</td><td class="num">break-even 24 -&gt; 109 with caching</td><td>Manifest shows a prompt-cache-aware cost estimate with disclosed prices.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="muted" style="font-size: 12.5px;">
+      Raw numbers live in <span class="mono">results/*.json</span>; interpretations and the things that
+      could not be tested live in <span class="mono">FINDINGS.md</span>.
+    </p>
+  </div>
+</section>
+
+<!-- ================================================================ 05 -->
+<section class="doc-section" id="features">
+  <div class="wrap">
+    <div class="section-head"><span class="section-num">05</span><h2>Features</h2></div>
+    <p class="section-intro">The MVP surface, as implemented in <span class="mono">packages/</span>.</p>
+
+    <div class="feature-grid">
+      <div class="feature"><h3><span class="dot"></span>remember</h3><p>Write through the policy gate with provenance, validity and a content hash. Idempotent for identical content in the same scope.</p></div>
+      <div class="feature"><h3><span class="dot"></span>recall</h3><p>Raw ranked retrieval over BM25 and hash-embedding cosine, fused conditionally. No packing, no suppression.</p></div>
+      <div class="feature"><h3><span class="dot"></span>pack</h3><p>Quota-first, placement-aware context compilation under a token budget, returning context plus manifest.</p></div>
+      <div class="feature"><h3><span class="dot"></span>inspect</h3><p>Provenance for one memory: versions, contradiction edges, reviews, retrieval count and ledger events.</p></div>
+      <div class="feature"><h3><span class="dot"></span>forget</h3><p>Soft (audit trail kept) or hard (content tombstoned) deletion with a reason. Refused under legal hold.</p></div>
+      <div class="feature"><h3><span class="dot"></span>Scopes</h3><p>userId, agentId, sessionId, orgId, namespace. A request scope matches memories stored under a superset of its keys.</p></div>
+      <div class="feature"><h3><span class="dot"></span>Dedupe</h3><p>Exact hash, MinHash over token 3-shingles, and hash-embedding cosine. Flags review items; never merges.</p></div>
+      <div class="feature"><h3><span class="dot"></span>Contradiction detection</h3><p>Rule-based with an embedding gate, labelled heuristic. Creates an edge and a review item; read-time suppression prefers the newer source.</p></div>
+      <div class="feature"><h3><span class="dot"></span>PII redaction</h3><p>Regex scan for email, phone, card, SSN and API-key shapes; mask, flag or off by policy.</p></div>
+      <div class="feature"><h3><span class="dot"></span>TTL and policy</h3><p>Default and per-kind TTLs, scope requirements, size caps and legal hold, with every decision recorded.</p></div>
+      <div class="feature"><h3><span class="dot"></span>Manifest</h3><p>Tokens, sections, retrieval method and path scores, included and excluded items with reasons, cache prefix and cost.</p></div>
+      <div class="feature"><h3><span class="dot"></span>Append-only ledger</h3><p>Every mutation is an event; current-state rows are projections. No code path updates or deletes ledger events.</p></div>
+      <div class="feature"><h3><span class="dot"></span>MCP tools</h3><p>Five tools over stdio JSON-RPC, implemented without an MCP SDK: remember, recall, pack, forget, inspect.</p></div>
+      <div class="feature"><h3><span class="dot"></span>Web inspector</h3><p>Six hash-routed screens over a local demo DB: overview, agents, run, memories, pack, ledger.</p></div>
+      <div class="feature"><h3><span class="dot"></span>Retention simulation</h3><p>Utility versus FIFO on a capacity limit, read-only. Shows what would be forgotten before anything is.</p></div>
+      <div class="feature"><h3><span class="dot"></span>Adapter contract</h3><p>write/search/get/update/delete/export plus capabilities. In-memory reference adapter shipped; pgvector and Mem0 are future work.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================ 06 -->
+<section class="doc-section" id="use">
+  <div class="wrap">
+    <div class="section-head"><span class="section-num">06</span><h2>How it can be used</h2></div>
+    <p class="section-intro">Three runnable agents ship with the package, plus the MCP surface for any client.</p>
+
+    <div class="usecase-grid">
+      <div class="usecase">
+        <h3>Agent remembering user preferences</h3>
+        <p>The support agent keeps a customer's plan, invoice preference and timezone across sessions. When the customer switches channels, the old fact is flagged, reviewed and superseded - not silently overwritten.</p>
+        <span class="cmd">node examples/support-agent/index.ts</span>
+      </div>
+      <div class="usecase">
+        <h3>Procedural memory for a coding agent</h3>
+        <p>When a test fails, the episode, the fix and the verification are stored and distilled into a procedure. The next time the same error appears, the procedure is recalled and packed into context.</p>
+        <span class="cmd">node examples/coding-agent/index.ts</span>
+      </div>
+      <div class="usecase">
+        <h3>Research findings with sources</h3>
+        <p>Findings carry their sources. A reordered note is flagged as a near-duplicate for review, and a newer benchmark result suppresses the older one in context while both stay in the ledger.</p>
+        <span class="cmd">node examples/research-agent/index.ts</span>
+      </div>
+      <div class="usecase">
+        <h3>Any MCP client</h3>
+        <p>Claude, Codex or another MCP-capable client can call the memory tools over stdio with a small config entry - no SDK integration needed.</p>
+        <span class="cmd">LUMIND_DB_PATH=./memory.db node packages/mcp/src/server.ts</span>
+      </div>
+    </div>
+
+    <div class="code-block">
+      <div class="code-head"><span>MCP client configuration</span><b>packages/mcp</b></div>
+      <pre><code>{
+  "mcpServers": {
+    "lumind": {
+      "command": "node",
+      "args": ["packages/mcp/src/server.ts"],
+      "env": { "LUMIND_DB_PATH": "./memory.db" }
+    }
+  }
+}</code></pre>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================ 07 -->
+<section class="doc-section" id="sdk">
+  <div class="wrap">
+    <div class="section-head"><span class="section-num">07</span><h2>SDK demo</h2></div>
+    <p class="section-intro">
+      The real API from <span class="mono">packages/sdk</span>: create the client, remember, pack,
+      inspect, forget.
+    </p>
+
+    <div class="code-block">
+      <div class="code-head"><span>TypeScript · local embedded mode</span><b>packages/sdk</b></div>
+      <pre><code><span class="kw">import</span> { createLumind } <span class="kw">from</span> <span class="str">"./packages/sdk/src/index.ts"</span>;
+
+<span class="kw">const</span> lm = createLumind({ dbPath: <span class="str">"./memory.db"</span> });
+
+<span class="com">// Write: policy, dedupe and contradiction checks run here.</span>
+<span class="kw">const</span> { memory } = <span class="kw">await</span> lm.<span class="fn">remember</span>({
+  content: <span class="str">"Customer prefers invoices by email."</span>,
+  scope: { userId: <span class="str">"usr_42"</span> },
+  source: { kind: <span class="str">"chat"</span>, trust: <span class="str">"trusted"</span> },
+});
+
+<span class="com">// Read: budgeted context plus a manifest of what went in and out.</span>
+<span class="kw">const</span> packed = <span class="kw">await</span> lm.<span class="fn">pack</span>({
+  query: <span class="str">"How should I invoice?"</span>,
+  scope: { userId: <span class="str">"usr_42"</span> },
+  budgetTokens: <span class="str">400</span>,
+});
+
+packed.context;   <span class="com">// the compiled context string</span>
+packed.manifest;  <span class="com">// tokens, cost, items in/out with reasons</span>
+
+<span class="com">// Provenance, then an explicit forget.</span>
+<span class="kw">const</span> provenance = <span class="kw">await</span> lm.<span class="fn">inspect</span>(memory.id);
+<span class="kw">await</span> lm.<span class="fn">forget</span>(memory.id, { reason: <span class="str">"customer request"</span> });
+lm.close();</code></pre>
+    </div>
+
+    <div class="code-block">
+      <div class="code-head"><span>Manifest output · verbatim from README.md (coding-agent example)</span><b>manifestVersion 1</b></div>
+      <pre><code>  manifest req_01ac27287c  budget=120  used=120  manifestVersion=1
+    section relevant  budget=  84 used=  82
+    in  mem_8f938a99b262 [relevant] pos=5 score=0.953 ~23tok - relevant: rank 4 score 0.953 (bm25 1.76, vector 0.363)</code></pre>
+    </div>
+
+    <div class="callout">
+      <b>Honest stand-in:</b> embeddings in this build are deterministic hashed word and character
+      n-gram vectors - a stand-in for a neural embedder, labelled as such in the code. The
+      contradiction check is rule-based with an embedding gate, not an LLM judge. Token counts are
+      estimates (~4 characters per token) and the manifest cost is an explicit model with disclosed
+      prices, not a measured bill.
+    </div>
+  </div>
+</section>
+
+</main>
+
+<!-- ================================================================ 08 -->
+<footer class="doc-footer" id="footer">
+  <div class="wrap">
+    <div class="section-head"><span class="section-num">08</span><h2>What is real vs simulated</h2></div>
+
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Piece</th><th>Status</th></tr></thead>
+        <tbody>
+          <tr><td>SQLite ledger, append-only events, versions, reviews, retrieval log</td><td>Real (<span class="mono">node:sqlite</span>, file-backed)</td></tr>
+          <tr><td>Scope isolation, TTL expiry, legal hold, PII masking</td><td>Real (regex PII, policy-driven)</td></tr>
+          <tr><td>Exact-hash dedupe, MinHash near-duplicate score</td><td>Real algorithms over token 3-shingles</td></tr>
+          <tr><td>Embedding cosine</td><td>Stand-in: deterministic hashed n-gram vectors, not a neural embedder</td></tr>
+          <tr><td>Contradiction detection</td><td>Heuristic: surface rules + embedding gate, labelled; not an LLM judge</td></tr>
+          <tr><td>BM25, RRF, quota packing, placement, manifest</td><td>Real implementations with documented heuristics</td></tr>
+          <tr><td>Token counts, manifest cost</td><td>Estimate (~4 chars/token); explicit cost model ($3/M in, $0.30/M cached, $15/M out)</td></tr>
+          <tr><td>Retention utility and simulation</td><td>Real ranking/simulation; weights are disclosed heuristics</td></tr>
+          <tr><td>MCP transport and tools, web inspector</td><td>Real minimal protocol subset; UI renders actual SDK responses</td></tr>
+          <tr><td>pgvector/Mem0 adapters, hosted API, dashboard, eval harness</td><td>Not in this MVP</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="footer-grid">
+      <div>
+        <h3>Local documents</h3>
+        <ul class="doc-links">
+          <li><a href="../README.md">README.md</a> - quickstart, examples, API, tests</li>
+          <li><a href="../ARCHITECTURE.md">ARCHITECTURE.md</a> - the agreed system shape</li>
+          <li><a href="../SAAS-PLAN.md">SAAS-PLAN.md</a> - product, pricing, milestones</li>
+          <li><a href="../SDK-PLAN.md">SDK-PLAN.md</a> - API surface, MCP tools, errors</li>
+          <li><a href="../FINDINGS.md">FINDINGS.md</a> - what the experiments proved</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Run it locally</h3>
+        <ul class="doc-links">
+          <li><span class="mono">pnpm test</span> - 34 tests</li>
+          <li><span class="mono">pnpm web</span> - inspector at localhost:3001</li>
+          <li><span class="mono">node examples/support-agent/index.ts</span></li>
+          <li><span class="mono">node examples/coding-agent/index.ts</span></li>
+          <li><span class="mono">node examples/research-agent/index.ts</span></li>
+        </ul>
+      </div>
+      <div>
+        <h3>Notes</h3>
+        <p class="muted" style="font-size: 12.5px; margin: 0;">
+          Everything here is local: no network calls, no paid APIs, no cloud. The hosted control
+          plane is a plan, not a shipped component. Experiment numbers come from synthetic data;
+          see FINDINGS.md for the measured versus simulated split.
+        </p>
+      </div>
+    </div>
+
+    <div class="colophon">
+      <span>OrbitNorth · Lumind · December 2026</span>
+      <span>self-contained document · no external assets</span>
+    </div>
+  </div>
+</footer>
+
+</body>
+</html>

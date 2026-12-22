@@ -1,0 +1,1008 @@
+// @lumind/sdk - the local embedded client.
+//
+// createLumind({ dbPath }) opens (or creates) an SQLite ledger and exposes the
+// MVP surface: remember, recall, pack, inspect, forget, plus review and
+// retention simulation. An optional adapter mirrors writes/deletes to an
+// external store; the ledger remains the source of truth.
+//
+// Everything local: no network, no API keys, deterministic hash embeddings.
+
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import {
+  DEFAULT_COST_MODEL,
+  LumindError,
+  appendLedger,
+  bm25Scores,
+  checkContradiction,
+  checkDuplicateCascade,
+  contentHash,
+  cosine,
+  countBy,
+  defaultSections,
+  embed,
+  evaluateWritePolicy,
+  fromJson,
+  memoryPolicy,
+  packContext,
+  qualityScore,
+  redactPii,
+  requestId,
+  resolveCostModel,
+  rrfFuse,
+  round,
+  scanPii,
+  scopeKey,
+  scopeMatches,
+  simulateRetention,
+  stalenessScore,
+  openLedger,
+  memoryId,
+  reviewId,
+} from "../../core/src/index.ts";
+import type {
+  Adapter,
+  AdapterHit,
+} from "../../adapters/src/index.ts";
+import type {
+  ContradictionCandidate,
+  CostModel,
+  ForgetOptions,
+  InspectReport,
+  LedgerEventView,
+  Memory,
+  MemoryKind,
+  MemoryScores,
+  MemorySource,
+  MemoryStatus,
+  PackRequest,
+  PackedContext,
+  Policy,
+  PolicyDecision,
+  RecallHit,
+  RecallRequest,
+  RememberInput,
+  RememberOptions,
+  RememberResult,
+  RetentionOptions,
+  ReviewAction,
+  ReviewItem,
+  ReviewKind,
+  ReviewStatus,
+  Scope,
+  SimulationReport,
+} from "../../core/src/index.ts";
+
+/**
+ * Options for createLumind:
+ * - dbPath: SQLite file path, or ":memory:" for an ephemeral ledger.
+ * - adapter: optional external projection mirrored on writes/deletes.
+ * - clock: injectable ISO time source (tests use a fixed clock).
+ * - policy: TTL, scope, redaction and legal-hold defaults.
+ * - cost: prices used by the manifest cost estimate.
+ */
+export type CreateLumindOptions = {
+  dbPath: string;
+  adapter?: Adapter;
+  clock?: () => string;
+  policy?: Partial<Policy>;
+  cost?: Partial<CostModel>;
+};
+
+type MemoryRow = {
+  id: string;
+  scope_key: string;
+  scope_json: string;
+  kind: string;
+  content: string;
+  content_hash: string;
+  source_json: string | null;
+  valid_at: string;
+  invalid_at: string | null;
+  created_at: string;
+  expired_at: string | null;
+  status: string;
+  sensitivity: string;
+  importance: number;
+  metadata_json: string;
+  scores_json: string;
+  version: number;
+  last_used_at: string | null;
+  use_count: number;
+  legal_hold: number;
+};
+
+type ReviewRow = {
+  id: number;
+  memory_id: string;
+  related_id: string | null;
+  kind: string;
+  status: string;
+  reason: string;
+  proposed_action: string;
+  created_at: string;
+  resolved_at: string | null;
+  resolution: string | null;
+};
+
+type RankedItem = {
+  memory: Memory;
+  score: number;
+  bm25: number;
+  vector: number;
+  bm25Rank: number;
+  vectorRank: number;
+};
+
+type RankingResult = {
+  ordered: RankedItem[];
+  method: "bm25" | "vector" | "rrf";
+  pathScores: { bm25: number; vector: number };
+};
+
+function clamp01(n: number): number {
+  return Math.max(0, Math.min(1, n));
+}
+
+function emptyScores(): MemoryScores {
+  return { duplicate: 0, contradiction: 0, staleness: 0, pii: 0, missingSource: 0, quality: 1 };
+}
+
+// Conditional hybrid retrieval (FINDINGS E2: RRF only helps when both paths
+// are strong; a weak dense path drags fusion below BM25 alone). "auto" uses RRF
+// only when BM25 has a match and the dense top score clears a floor.
+function rankMemories(query: string, memories: Memory[], hybrid: "auto" | "always" | "never"): RankingResult {
+  if (memories.length === 0) {
+    return { ordered: [], method: "bm25", pathScores: { bm25: 0, vector: 0 } };
+  }
+  const docs = memories.map((m) => m.content);
+  const bm = bm25Scores(query, docs);
+  const qv = embed(query);
+  const vec = memories.map((m) => cosine(qv, embed(m.content)));
+  const indices = memories.map((_, i) => i);
+  const bm25Order = [...indices].sort((a, b) => (bm[b] as number) - (bm[a] as number) || a - b);
+  const vectorOrder = [...indices].sort((a, b) => (vec[b] as number) - (vec[a] as number) || a - b);
+  const bm25Top = Math.max(0, ...bm);
+  const vectorTop = Math.max(0, ...vec);
+
+  let method: "bm25" | "vector" | "rrf";
+  if (hybrid === "never") method = "bm25";
+  else if (hybrid === "always") method = "rrf";
+  else method = bm25Top > 0 && vectorTop >= 0.2 ? "rrf" : bm25Top > 0 ? "bm25" : "vector";
+
+  const bm25Rank = new Map(bm25Order.map((idx, r) => [idx, r + 1]));
+  const vectorRank = new Map(vectorOrder.map((idx, r) => [idx, r + 1]));
+
+  let order: number[];
+  let scoreOf: (idx: number) => number;
+  if (method === "bm25") {
+    const max = bm25Top || 1;
+    order = bm25Order;
+    scoreOf = (i) => clamp01((bm[i] as number) / max);
+  } else if (method === "vector") {
+    order = vectorOrder;
+    scoreOf = (i) => clamp01(vec[i] as number);
+  } else {
+    const fused = rrfFuse([
+      bm25Order.map((i) => String(i)),
+      vectorOrder.map((i) => String(i)),
+    ]);
+    const max = Math.max(0, ...fused.values()) || 1;
+    order = [...indices].sort((a, b) => {
+      const fa = fused.get(String(a)) ?? 0;
+      const fb = fused.get(String(b)) ?? 0;
+      return fb - fa || (bm[b] as number) - (bm[a] as number) || a - b;
+    });
+    scoreOf = (i) => clamp01((fused.get(String(i)) ?? 0) / max);
+  }
+
+  return {
+    method,
+    pathScores: { bm25: bm25Top, vector: vectorTop },
+    ordered: order.map((idx) => ({
+      memory: memories[idx] as Memory,
+      score: scoreOf(idx),
+      bm25: bm[idx] as number,
+      vector: vec[idx] as number,
+      bm25Rank: bm25Rank.get(idx) ?? 0,
+      vectorRank: vectorRank.get(idx) ?? 0,
+    })),
+  };
+}
+
+function inTransaction<T>(db: DatabaseSync, fn: () => T): T {
+  db.exec("BEGIN");
+  try {
+    const result = fn();
+    db.exec("COMMIT");
+    return result;
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+}
+
+export class LumindClient {
+  private db: DatabaseSync;
+  private adapter: Adapter | undefined;
+  private clock: () => string;
+  private policy: Policy;
+  private cost: CostModel;
+  private packCounter = 0;
+
+  constructor(options: CreateLumindOptions) {
+    if (!options || typeof options.dbPath !== "string" || options.dbPath.length === 0) {
+      throw new LumindError("invalid_request", "createLumind: dbPath is required");
+    }
+    if (options.dbPath !== ":memory:") {
+      mkdirSync(dirname(options.dbPath), { recursive: true });
+    }
+    this.db = openLedger(options.dbPath);
+    this.adapter = options.adapter;
+    this.clock = options.clock ?? (() => new Date().toISOString());
+    this.policy = memoryPolicy(options.policy);
+    this.cost = { ...DEFAULT_COST_MODEL, ...(options.cost ?? {}) };
+  }
+
+  private now(): string {
+    return this.clock();
+  }
+
+  private append(entity: string, entityId: string, event: string, payload: Record<string, unknown>, at: string, actor = "sdk"): void {
+    appendLedger(this.db, { entity, entityId, event, payload, actor, at });
+  }
+
+  private rowToMemory(row: MemoryRow): Memory {
+    return {
+      id: row.id,
+      scope: fromJson<Scope>(row.scope_json, {}),
+      kind: row.kind as MemoryKind,
+      content: row.content,
+      contentHash: row.content_hash,
+      source: fromJson<MemorySource | null>(row.source_json, null),
+      validAt: row.valid_at,
+      invalidAt: row.invalid_at,
+      createdAt: row.created_at,
+      expiredAt: row.expired_at,
+      status: row.status as MemoryStatus,
+      sensitivity: row.sensitivity as "normal" | "pii",
+      importance: row.importance,
+      metadata: fromJson<Record<string, unknown>>(row.metadata_json, {}),
+      version: row.version,
+      lastUsedAt: row.last_used_at,
+      useCount: row.use_count,
+      legalHold: row.legal_hold === 1,
+      scores: fromJson<MemoryScores>(row.scores_json, emptyScores()),
+    };
+  }
+
+  private getRow(id: string): MemoryRow | null {
+    const row = this.db.prepare("SELECT * FROM memories WHERE id = ?").get(id) as MemoryRow | undefined;
+    return row ?? null;
+  }
+
+  private getMemory(id: string): Memory | null {
+    const row = this.getRow(id);
+    return row ? this.rowToMemory(row) : null;
+  }
+
+  private getMemoryOrThrow(id: string): Memory {
+    const memory = this.getMemory(id);
+    if (!memory) throw new LumindError("not_found", `memory ${id} not found`, { details: { id } });
+    return memory;
+  }
+
+  // The ledger is the source of truth; scope filtering happens here because the
+  // MVP store is a single local SQLite file. A pgvector adapter would push it down.
+  private activeMemories(scope?: Scope): Memory[] {
+    const now = this.now();
+    const rows = this.db.prepare("SELECT * FROM memories WHERE status = 'active'").all() as MemoryRow[];
+    return rows
+      .map((r) => this.rowToMemory(r))
+      .filter((m) => scopeMatches(m.scope, scope))
+      .filter((m) => m.expiredAt === null || m.expiredAt > now);
+  }
+
+  private reviewRow(row: ReviewRow): ReviewItem {
+    return {
+      id: reviewId(row.id),
+      memoryId: row.memory_id,
+      relatedId: row.related_id,
+      kind: row.kind as ReviewKind,
+      status: row.status as ReviewStatus,
+      reason: row.reason,
+      proposedAction: row.proposed_action as ReviewAction,
+      createdAt: row.created_at,
+      resolvedAt: row.resolved_at,
+      resolution: row.resolution,
+    };
+  }
+
+  private insertReview(args: {
+    memoryId: string;
+    relatedId: string | null;
+    kind: ReviewKind;
+    reason: string;
+    proposedAction: ReviewAction;
+    at: string;
+  }): ReviewItem {
+    const result = this.db
+      .prepare(
+        `INSERT INTO reviews (memory_id, related_id, kind, status, reason, proposed_action, created_at)
+         VALUES (?, ?, ?, 'open', ?, ?, ?)`,
+      )
+      .run(args.memoryId, args.relatedId, args.kind, args.reason, args.proposedAction, args.at);
+    const id = reviewId(Number(result.lastInsertRowid));
+    this.append("review", id, "review.created", { kind: args.kind, memoryId: args.memoryId, relatedId: args.relatedId }, args.at);
+    return {
+      id,
+      memoryId: args.memoryId,
+      relatedId: args.relatedId,
+      kind: args.kind,
+      status: "open",
+      reason: args.reason,
+      proposedAction: args.proposedAction,
+      createdAt: args.at,
+      resolvedAt: null,
+      resolution: null,
+    };
+  }
+
+  private insertVersion(memory: Memory, changedBy: string, reason: string, at: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO memory_versions (memory_id, version, content, content_hash, changed_by, reason, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(memory.id, memory.version, memory.content, memory.contentHash, changedBy, reason, at);
+  }
+
+  private recordPolicyDecisions(memoryIdValue: string, decisions: PolicyDecision[], at: string): void {
+    const stmt = this.db.prepare(
+      `INSERT INTO policy_decisions (memory_id, policy, decision, reason, actor, at) VALUES (?, ?, ?, ?, ?, ?)`,
+    );
+    for (const d of decisions) stmt.run(memoryIdValue, d.policy, d.decision, d.reason, "sdk", at);
+  }
+
+  private touch(ids: string[], at: string): void {
+    const stmt = this.db.prepare("UPDATE memories SET use_count = use_count + 1, last_used_at = ? WHERE id = ?");
+    for (const id of ids) stmt.run(at, id);
+  }
+
+  private async adapterWrite(memory: Memory): Promise<void> {
+    if (!this.adapter) return;
+    try {
+      await this.adapter.write(memory);
+    } catch (err) {
+      throw new LumindError("adapter_unavailable", "adapter write failed", { cause: err });
+    }
+  }
+
+  private async adapterDelete(id: string): Promise<void> {
+    if (!this.adapter) return;
+    try {
+      await this.adapter.delete(id);
+    } catch (err) {
+      throw new LumindError("adapter_unavailable", "adapter delete failed", { cause: err });
+    }
+  }
+
+  // ------------------------------------------------------------------ write
+
+  /**
+   * Store a memory and run the write path: policy, dedupe, contradiction check,
+   * scoring, ledger append, adapter mirror. Idempotent for identical content in
+   * the same scope. Near duplicates and contradictions create review items;
+   * they never merge or invalidate anything automatically.
+   */
+  async remember(input: RememberInput, opts: RememberOptions = {}): Promise<RememberResult> {
+    const now = this.now();
+    if (!input || typeof input.content !== "string" || input.content.trim().length === 0) {
+      throw new LumindError("invalid_request", "remember: content must be a non-empty string");
+    }
+    const scope = input.scope ?? {};
+    const outcome = evaluateWritePolicy(input, this.policy, now);
+    if (!outcome.allowed) {
+      const deny = outcome.decisions.find((d) => d.decision === "deny");
+      const code = deny?.policy === "size" ? "budget_exceeded" : "policy_denied";
+      throw new LumindError(code, `remember blocked by policy: ${deny?.reason ?? "denied"}`, {
+        details: outcome.decisions,
+      });
+    }
+
+    const hash = contentHash(outcome.content);
+    const sk = scopeKey(scope);
+    const dupRow = this.db
+      .prepare(
+        `SELECT * FROM memories
+         WHERE content_hash = ? AND scope_key = ? AND status = 'active'
+           AND (expired_at IS NULL OR expired_at > ?)`,
+      )
+      .get(hash, sk, now) as MemoryRow | undefined;
+    if (dupRow) {
+      const existing = this.rowToMemory(dupRow);
+      this.append("memory", existing.id, "memory.duplicate_detected", { contentHash: hash, scopeKey: sk, method: "exact" }, now);
+      return { memory: existing, duplicateOf: existing.id, contradictions: [], reviewItems: [] };
+    }
+
+    const collision = countBy(this.db, "SELECT COUNT(*) AS n FROM memories WHERE content_hash = ? AND scope_key = ?", hash, sk);
+    const id = memoryId(hash, scope, now, collision);
+
+    // Compare against recent active memories in the same scope. Never mutate them.
+    const peers = this.activeMemories(scope).slice(0, 200);
+    let bestDup: { memory: Memory; method: string; score: number; reason: string } | null = null;
+    const contradictions: ContradictionCandidate[] = [];
+    let contradictionScore = 0;
+
+    for (const peer of peers) {
+      if (opts.dedupe !== "off") {
+        const dup = checkDuplicateCascade(outcome.content, peer.content, false, opts.dedupe ?? "cascade");
+        if (dup.isDuplicate && (!bestDup || dup.score > bestDup.score)) {
+          bestDup = { memory: peer, method: dup.method, score: dup.score, reason: dup.reason };
+        }
+      }
+      if (opts.contradiction !== "off") {
+        const check = checkContradiction(outcome.content, peer.content);
+        if (check.candidate) {
+          contradictionScore = Math.max(contradictionScore, check.confidence);
+          contradictions.push({
+            memoryId: peer.id,
+            newerId: id,
+            kind: check.kind === "update" ? "update" : "contradiction",
+            confidence: round(check.confidence, 3),
+            reason: check.reason,
+          });
+        }
+      }
+    }
+
+    const piiScore = scanPii(input.content).length > 0 ? 1 : 0;
+    const scores: MemoryScores = {
+      duplicate: bestDup ? round(bestDup.score, 3) : 0,
+      contradiction: round(contradictionScore, 3),
+      staleness: 0,
+      pii: piiScore,
+      missingSource: input.source ? 0 : 0.5,
+      quality: 0,
+    };
+    scores.quality = round(qualityScore(scores), 3);
+
+    const importance = clamp01(input.importance ?? 0.5);
+    const validAt = input.validAt ?? now;
+    const legalHold = Boolean(input.legalHold || this.policy.legalHold);
+
+    const result = inTransaction(this.db, () => {
+      this.db
+        .prepare(
+          `INSERT INTO memories
+           (id, scope_key, scope_json, kind, content, content_hash, source_json, valid_at, invalid_at,
+            created_at, expired_at, status, sensitivity, importance, metadata_json, scores_json,
+            version, last_used_at, use_count, legal_hold)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, 1, NULL, 0, ?)`,
+        )
+        .run(
+          id,
+          sk,
+          JSON.stringify(scope),
+          input.kind ?? "semantic",
+          outcome.content,
+          hash,
+          input.source ? JSON.stringify(input.source) : null,
+          validAt,
+          input.invalidAt ?? null,
+          now,
+          outcome.expiresAt,
+          outcome.sensitivity,
+          importance,
+          JSON.stringify(input.metadata ?? {}),
+          JSON.stringify(scores),
+          legalHold ? 1 : 0,
+        );
+
+      const memory: Memory = {
+        id,
+        scope,
+        kind: input.kind ?? "semantic",
+        content: outcome.content,
+        contentHash: hash,
+        source: input.source ?? null,
+        validAt,
+        invalidAt: input.invalidAt ?? null,
+        createdAt: now,
+        expiredAt: outcome.expiresAt,
+        status: "active",
+        sensitivity: outcome.sensitivity,
+        importance,
+        metadata: input.metadata ?? {},
+        version: 1,
+        lastUsedAt: null,
+        useCount: 0,
+        legalHold,
+        scores,
+      };
+      this.insertVersion(memory, "sdk", "initial write", now);
+      this.recordPolicyDecisions(id, outcome.decisions, now);
+
+      const reviewItems: ReviewItem[] = [];
+      if (bestDup) {
+        reviewItems.push(
+          this.insertReview({
+            memoryId: id,
+            relatedId: bestDup.memory.id,
+            kind: "duplicate",
+            reason: `possible duplicate (${bestDup.method} ${bestDup.score.toFixed(2)}): ${bestDup.reason}`,
+            proposedAction: "forget",
+            at: now,
+          }),
+        );
+      }
+      for (const c of contradictions) {
+        this.db
+          .prepare("INSERT INTO memory_edges (from_memory, to_memory, relation, reason, created_at) VALUES (?, ?, 'contradicts', ?, ?)")
+          .run(c.newerId, c.memoryId, `${c.kind}: ${c.reason}`, now);
+        // Update only the staleness projection on the older row. Status, content
+        // and validity are untouched: contradiction never invalidates by itself.
+        const older = this.getMemory(c.memoryId);
+        if (older) {
+          const ageDays = Math.max(0, (Date.parse(now) - Date.parse(older.createdAt)) / 86_400_000);
+          const stale = round(Math.max(older.scores.staleness, stalenessScore(c.kind, c.confidence, ageDays)), 3);
+          this.db
+            .prepare("UPDATE memories SET scores_json = ? WHERE id = ?")
+            .run(JSON.stringify({ ...older.scores, staleness: stale }), older.id);
+        }
+        reviewItems.push(
+          this.insertReview({
+            memoryId: c.memoryId,
+            relatedId: c.newerId,
+            kind: "contradiction",
+            reason: `${c.kind} candidate (${c.confidence.toFixed(2)}, heuristic): ${c.reason}`,
+            proposedAction: "supersede",
+            at: now,
+          }),
+        );
+        this.append("memory", c.memoryId, "memory.contradiction_flagged", { by: c.newerId, kind: c.kind, confidence: c.confidence }, now);
+      }
+
+      this.append("memory", id, "memory.remembered", {
+        kind: memory.kind,
+        scopeKey: sk,
+        contentHash: hash,
+        source: input.source ?? null,
+        sensitivity: outcome.sensitivity,
+        expiresAt: outcome.expiresAt,
+        duplicateOf: bestDup?.memory.id ?? null,
+        contradictions: contradictions.length,
+      }, now);
+
+      return { memory, reviewItems };
+    });
+
+    await this.adapterWrite(result.memory);
+
+    return {
+      memory: result.memory,
+      duplicateOf: bestDup ? (bestDup as { memory: Memory }).memory.id : null,
+      contradictions,
+      reviewItems: result.reviewItems,
+    };
+  }
+
+  // ------------------------------------------------------------------- read
+
+  /**
+   * Raw ranked retrieval (BM25 + hash-embedding cosine, conditional RRF).
+   * No packing and no contradiction suppression; use pack() for context.
+   * Returned hits count as usage for retention.
+   */
+  async recall(request: RecallRequest): Promise<RecallHit[]> {
+    if (!request || typeof request.query !== "string" || request.query.trim().length === 0) {
+      throw new LumindError("invalid_request", "recall: query must be a non-empty string");
+    }
+    const k = Math.max(1, Math.min(100, Math.floor(request.k ?? 10)));
+    const now = this.now();
+    let memories = this.activeMemories(request.scope);
+    if (request.includeNonActive) {
+      const rows = this.db.prepare("SELECT * FROM memories").all() as MemoryRow[];
+      memories = rows.map((r) => this.rowToMemory(r)).filter((m) => scopeMatches(m.scope, request.scope));
+    }
+    if (request.kinds && request.kinds.length > 0) {
+      memories = memories.filter((m) => request.kinds?.includes(m.kind));
+    }
+    const ranking = rankMemories(request.query, memories, "auto");
+    const hits: RecallHit[] = ranking.ordered.slice(0, k).map((r) => ({
+      memory: r.memory,
+      score: round(r.score, 4),
+      paths: { bm25: round(r.bm25, 3), vector: round(r.vector, 3) },
+      reason: `${ranking.method}: rank ${r.bm25Rank === 0 ? "-" : r.bm25Rank} by bm25, ${r.vectorRank === 0 ? "-" : r.vectorRank} by vector`,
+    }));
+    if (!request.includeNonActive) this.touch(hits.map((h) => h.memory.id), now);
+    return hits;
+  }
+
+  /**
+   * Compile a token-budgeted context. Quota sections are filled first, then
+   * leftover goes to relevance; contradictions are suppressed (newer wins);
+   * placement decides where the best items land. Returns the context plus a
+   * manifest with tokens, prompt-cache-aware cost and a reason per item in/out.
+   */
+  async pack(request: PackRequest): Promise<PackedContext> {
+    const now = this.now();
+    if (!request || typeof request.query !== "string" || request.query.trim().length === 0) {
+      throw new LumindError("invalid_request", "pack: query must be a non-empty string");
+    }
+    if (!Number.isFinite(request.budgetTokens) || request.budgetTokens < 8) {
+      throw new LumindError("invalid_request", "pack: budgetTokens must be a number >= 8");
+    }
+    if (request.budgetTokens > 1_000_000) {
+      throw new LumindError("budget_exceeded", "pack: budgetTokens above the local MVP limit (1,000,000)");
+    }
+
+    const scope = request.scope;
+    const active = this.activeMemories(scope);
+    const ranking = rankMemories(request.query, active, request.hybrid ?? "auto");
+    const k = Math.max(1, Math.min(500, Math.floor(request.k ?? 50)));
+    const base = ranking.ordered.slice(0, k);
+
+    // Optional adapter as an extra candidate source. The merge is a simple RRF
+    // of the local ranking and the adapter ranking, not a learned reranker.
+    let adapterHits: AdapterHit[] = [];
+    if (this.adapter) {
+      try {
+        adapterHits = await this.adapter.search(request.query, { scope }, k);
+      } catch (err) {
+        throw new LumindError("adapter_unavailable", "adapter search failed", { cause: err });
+      }
+    }
+    const adapterRank = new Map(adapterHits.map((h, i) => [h.memoryId, i + 1]));
+    const mergedOrder = adapterHits.length > 0
+      ? [...rrfFuse([base.map((r) => r.memory.id), adapterHits.map((h) => h.memoryId)]).entries()]
+          .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+          .map(([id]) => id)
+      : base.map((r) => r.memory.id);
+    const byId = new Map(base.map((r) => [r.memory.id, r]));
+    for (const hit of adapterHits) {
+      if (!byId.has(hit.memoryId)) {
+        const memory = this.getMemory(hit.memoryId);
+        if (memory && memory.status === "active" && scopeMatches(memory.scope, scope)) {
+          byId.set(hit.memoryId, {
+            memory,
+            score: round(hit.score, 4),
+            bm25: 0,
+            vector: 0,
+            bm25Rank: 0,
+            vectorRank: 0,
+          });
+        }
+      }
+    }
+    const candidates = mergedOrder
+      .map((id, i) => {
+        const r = byId.get(id);
+        if (!r) return null;
+        return { memory: r.memory, score: r.score, bm25: r.bm25, vector: r.vector, rank: i + 1 };
+      })
+      .filter((c): c is NonNullable<typeof c> => c !== null);
+
+    const pinned = active.filter((m) => m.metadata.pin === true);
+    const recent = [...active].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 20);
+    const suppressed = this.suppressionMap(scope);
+    this.packCounter += 1;
+    const reqId = requestId(`${now}|${request.query}|${request.budgetTokens}|${this.packCounter}`);
+
+    const packed = packContext({
+      requestId: reqId,
+      query: request.query,
+      budgetTokens: request.budgetTokens,
+      candidates,
+      pinned,
+      recent,
+      sections: request.sections ?? defaultSections(),
+      placement: request.placement ?? "sandwich",
+      suppressed,
+      retrieval: {
+        method: ranking.method,
+        pathScores: { bm25: round(ranking.pathScores.bm25, 3), vector: round(ranking.pathScores.vector, 3) },
+        hybridRequested: request.hybrid ?? "auto",
+      },
+      costModel: resolveCostModel({ ...this.cost, ...(request.cost ?? {}) }),
+      outputTokens: request.outputTokens ?? 500,
+      adapter: { enabled: Boolean(this.adapter), hits: adapterHits.length },
+      suppressContradictions: request.suppressContradictions ?? true,
+      dedupeAtPack: true,
+    });
+
+    this.db
+      .prepare("INSERT INTO retrieval_events (id, query_hash, budget_tokens, used_tokens, manifest_json, at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(reqId, contentHash(request.query), request.budgetTokens, packed.tokens, JSON.stringify(packed.manifest), now);
+
+    const itemStmt = this.db.prepare(
+      `INSERT INTO retrieval_items (retrieval_event_id, memory_id, rank, score, section, included, reason, tokens)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    for (const item of packed.items) {
+      itemStmt.run(reqId, item.memoryId, item.rank, item.score, item.section, 1, item.reason, item.tokens);
+    }
+    for (const ex of packed.manifest.excluded) {
+      itemStmt.run(reqId, ex.memoryId, null, null, null, 0, `${ex.reason}: ${ex.detail}`, null);
+    }
+    this.append("retrieval", reqId, "retrieval.packed", {
+      budget: request.budgetTokens,
+      used: packed.tokens,
+      method: ranking.method,
+      included: packed.items.length,
+      excluded: packed.manifest.excluded.length,
+    }, now);
+    this.touch(packed.items.map((i) => i.memoryId), now);
+    return packed;
+  }
+
+  // Contradiction suppression is a read-time decision: both memories stay
+  // active in the ledger; the packer just prefers the newer one in context.
+  private suppressionMap(scope?: Scope): Map<string, { byId: string; reason: string }> {
+    const out = new Map<string, { byId: string; reason: string }>();
+    const edges = this.db
+      .prepare("SELECT from_memory, to_memory, reason FROM memory_edges WHERE relation = 'contradicts'")
+      .all() as { from_memory: string; to_memory: string; reason: string | null }[];
+    for (const edge of edges) {
+      const from = this.getMemory(edge.from_memory);
+      const to = this.getMemory(edge.to_memory);
+      if (!from || !to) continue;
+      if (from.status !== "active" || to.status !== "active") continue;
+      if (!scopeMatches(from.scope, scope) || !scopeMatches(to.scope, scope)) continue;
+      const newer = Date.parse(from.createdAt) >= Date.parse(to.createdAt) ? from : to;
+      const older = newer.id === from.id ? to : from;
+      out.set(older.id, { byId: newer.id, reason: edge.reason ?? "heuristic contradiction" });
+    }
+    return out;
+  }
+
+  // --------------------------------------------------------------- lifecycle
+
+  /**
+   * Provenance for one memory: current state, versions, contradiction edges,
+   * past retrievals, reviews and ledger events.
+   */
+  async inspect(id: string): Promise<InspectReport> {
+    const memory = this.getMemoryOrThrow(id);
+    const versions = this.db
+      .prepare("SELECT * FROM memory_versions WHERE memory_id = ? ORDER BY version ASC, id ASC")
+      .all(id) as { version: number; content: string; content_hash: string; changed_by: string; reason: string; created_at: string }[];
+    const edges = this.db
+      .prepare("SELECT * FROM memory_edges WHERE from_memory = ? OR to_memory = ? ORDER BY id DESC")
+      .all(id, id) as { from_memory: string; to_memory: string; relation: string; reason: string | null; created_at: string }[];
+    const retrievals = this.db
+      .prepare(
+        `SELECT ri.*, re.at AS event_at, re.query_hash
+         FROM retrieval_items ri JOIN retrieval_events re ON re.id = ri.retrieval_event_id
+         WHERE ri.memory_id = ? ORDER BY re.at DESC, ri.rank ASC LIMIT 20`,
+      )
+      .all(id) as { retrieval_event_id: string; memory_id: string; rank: number | null; score: number | null; section: string | null; included: number; reason: string | null; tokens: number | null; event_at: string; query_hash: string }[];
+    const reviews = this.db
+      .prepare("SELECT * FROM reviews WHERE memory_id = ? OR related_id = ? ORDER BY id DESC")
+      .all(id, id) as ReviewRow[];
+    const ledger = this.db
+      .prepare("SELECT * FROM ledger_events WHERE entity_id = ? ORDER BY id DESC LIMIT 20")
+      .all(id) as { id: number; event: string; actor: string; at: string; payload_json: string }[];
+    const retrievalCount = countBy(
+      this.db,
+      "SELECT COUNT(*) AS n FROM retrieval_items WHERE memory_id = ?",
+      id,
+    );
+
+    return {
+      memory,
+      versions: versions.map((v) => ({
+        version: v.version,
+        content: v.content,
+        contentHash: v.content_hash,
+        changedBy: v.changed_by,
+        reason: v.reason,
+        createdAt: v.created_at,
+      })),
+      edges: edges.map((e) => ({
+        relation: e.relation,
+        memoryId: e.from_memory === id ? e.to_memory : e.from_memory,
+        reason: e.reason,
+        createdAt: e.created_at,
+      })),
+      retrievals: retrievals.map((r) => ({
+        eventId: r.retrieval_event_id,
+        at: r.event_at,
+        queryHash: r.query_hash,
+        included: r.included === 1,
+        rank: r.rank,
+        score: r.score,
+        section: r.section,
+        reason: r.reason,
+      })),
+      retrievalCount,
+      reviews: reviews.map((r) => this.reviewRow(r)),
+      ledger: ledger.map((l) => ({ id: l.id, event: l.event, actor: l.actor, at: l.at, payload: fromJson<unknown>(l.payload_json, {}) })),
+    };
+  }
+
+  /**
+   * List memories (all statuses by default), newest first, optionally filtered
+   * by scope or status. For inspectors and admin views; use recall/pack for
+   * context assembly.
+   */
+  async list(filter: { scope?: Scope; status?: MemoryStatus | "all"; limit?: number } = {}): Promise<Memory[]> {
+    const limit = Math.max(1, Math.min(1000, Math.floor(filter.limit ?? 200)));
+    const status = filter.status ?? "all";
+    const rows = (
+      status === "all"
+        ? this.db.prepare("SELECT * FROM memories ORDER BY created_at DESC, id DESC LIMIT ?").all(limit * 4)
+        : this.db.prepare("SELECT * FROM memories WHERE status = ? ORDER BY created_at DESC, id DESC LIMIT ?").all(status, limit * 4)
+    ) as MemoryRow[];
+    return rows
+      .map((r) => this.rowToMemory(r))
+      .filter((m) => scopeMatches(m.scope, filter.scope))
+      .slice(0, limit);
+  }
+
+  /**
+   * Read the append-only ledger in insertion order. Filter to one entity id or
+   * to events after a given id (polling).
+   */
+  async ledger(opts: { limit?: number; entityId?: string; afterId?: number } = {}): Promise<LedgerEventView[]> {
+    const limit = Math.max(1, Math.min(1000, Math.floor(opts.limit ?? 100)));
+    const afterId = Math.max(0, Math.floor(opts.afterId ?? 0));
+    const rows = (
+      opts.entityId
+        ? this.db.prepare("SELECT * FROM ledger_events WHERE entity_id = ? AND id > ? ORDER BY id ASC LIMIT ?").all(opts.entityId, afterId, limit)
+        : this.db.prepare("SELECT * FROM ledger_events WHERE id > ? ORDER BY id ASC LIMIT ?").all(afterId, limit)
+    ) as { id: number; entity: string; entity_id: string; event: string; payload_json: string; actor: string; at: string }[];
+    return rows.map((r) => ({
+      id: r.id,
+      entity: r.entity,
+      entityId: r.entity_id,
+      event: r.event,
+      payload: fromJson<unknown>(r.payload_json, {}),
+      actor: r.actor,
+      at: r.at,
+    }));
+  }
+
+  /**
+   * Forget a memory. Soft keeps the row for audit; hard replaces the content
+   * with a tombstone. Refused under legal hold. The reason is recorded.
+   */
+  async forget(id: string, opts: ForgetOptions): Promise<void> {
+    const now = this.now();
+    if (!opts || typeof opts.reason !== "string" || opts.reason.trim().length === 0) {
+      throw new LumindError("invalid_request", "forget: a reason is required");
+    }
+    const memory = this.getMemoryOrThrow(id);
+    if (memory.legalHold || this.policy.legalHold) {
+      throw new LumindError("policy_denied", `memory ${id} is under legal hold`, { details: { id } });
+    }
+    if (memory.status === "forgotten") {
+      throw new LumindError("conflict", `memory ${id} is already forgotten`, { details: { id } });
+    }
+    const mode = opts.mode ?? "soft";
+    inTransaction(this.db, () => {
+      if (mode === "hard") {
+        this.db
+          .prepare(
+            `UPDATE memories SET status = 'forgotten', content = '[forgotten]', metadata_json = '{}',
+             source_json = NULL, expired_at = ?, invalid_at = ? WHERE id = ?`,
+          )
+          .run(now, now, id);
+        this.append("memory", id, "memory.forgotten", { reason: opts.reason, mode: "hard" }, now);
+      } else {
+        this.db
+          .prepare("UPDATE memories SET status = 'forgotten', expired_at = ?, invalid_at = ? WHERE id = ?")
+          .run(now, now, id);
+        this.append("memory", id, "memory.forgotten", { reason: opts.reason, mode: "soft" }, now);
+      }
+      this.recordPolicyDecisions(id, [{ policy: "forget", decision: "allow", reason: `${mode} forget: ${opts.reason}` }], now);
+    });
+    await this.adapterDelete(id);
+  }
+
+  /** List review items (duplicates, contradictions, stale, PII), newest first. */
+  async review(filter: { status?: ReviewStatus; limit?: number } = {}): Promise<ReviewItem[]> {
+    const status = filter.status ?? "open";
+    const limit = Math.max(1, Math.min(200, Math.floor(filter.limit ?? 50)));
+    const rows = this.db
+      .prepare("SELECT * FROM reviews WHERE status = ? ORDER BY id DESC LIMIT ?")
+      .all(status, limit) as ReviewRow[];
+    return rows.map((r) => this.reviewRow(r));
+  }
+
+  /**
+   * Resolve a review item: keep both, forget the reviewed memory, supersede it
+   * with the related newer memory, or redact PII. The decision is recorded.
+   */
+  async resolveReview(reviewIdValue: string, action: ReviewAction, opts: { reason?: string } = {}): Promise<Memory> {
+    const now = this.now();
+    const numeric = Number(reviewIdValue.replace(/^rev_/, ""));
+    if (!Number.isInteger(numeric)) throw new LumindError("invalid_request", `invalid review id ${reviewIdValue}`);
+    const row = this.db.prepare("SELECT * FROM reviews WHERE id = ?").get(numeric) as ReviewRow | undefined;
+    if (!row) throw new LumindError("not_found", `review ${reviewIdValue} not found`);
+    if (row.status !== "open") throw new LumindError("conflict", `review ${reviewIdValue} is already resolved`);
+    const review = this.reviewRow(row);
+    const reason = opts.reason ?? `resolved via ${action}`;
+
+    let resolution: string;
+    if (action === "keep") {
+      resolution = "kept both memories";
+    } else if (action === "forget") {
+      await this.forget(review.memoryId, { reason });
+      resolution = `forgot ${review.memoryId}`;
+    } else if (action === "supersede") {
+      const target = this.getMemoryOrThrow(review.memoryId);
+      if (target.status !== "active") throw new LumindError("conflict", `memory ${target.id} is not active`);
+      this.db.prepare("UPDATE memories SET status = 'superseded', invalid_at = ? WHERE id = ?").run(now, target.id);
+      this.append("memory", target.id, "memory.superseded", { by: review.relatedId, reason }, now);
+      this.recordPolicyDecisions(target.id, [{ policy: "review", decision: "allow", reason: `superseded via ${reviewIdValue}: ${reason}` }], now);
+      resolution = `superseded by ${review.relatedId}`;
+    } else if (action === "redact") {
+      const target = this.getMemoryOrThrow(review.memoryId);
+      const redacted = redactPii(target.content);
+      const newHash = contentHash(redacted.text);
+      this.db
+        .prepare("UPDATE memories SET content = ?, content_hash = ?, version = version + 1, sensitivity = 'normal' WHERE id = ?")
+        .run(redacted.text, newHash, target.id);
+      const updated = this.getMemoryOrThrow(target.id);
+      this.insertVersion(updated, "review", `redacted ${redacted.matches.length} PII span(s)`, now);
+      this.append("memory", target.id, "memory.redacted", { spans: redacted.matches.map((m) => m.type), reason }, now);
+      resolution = `redacted ${redacted.matches.length} span(s)`;
+    } else {
+      throw new LumindError("invalid_request", `unknown review action ${String(action)}`);
+    }
+
+    this.db
+      .prepare("UPDATE reviews SET status = 'resolved', resolved_at = ?, resolution = ? WHERE id = ?")
+      .run(now, resolution, numeric);
+    this.append("review", reviewIdValue, "review.resolved", { action, reason, resolution }, now);
+
+    if (action === "forget") return this.getMemoryOrThrow(review.relatedId ?? review.memoryId);
+    return this.getMemoryOrThrow(review.memoryId);
+  }
+
+  // Retention simulation is read-only: it never deletes. FINDINGS E1 says
+  // utility beats decay, so the default policy is utility, with FIFO offered
+  // as the comparison baseline.
+  /**
+   * Read-only what-if: apply a capacity limit with utility or FIFO ranking and
+   * report what would be kept or forgotten. Never deletes anything.
+   */
+  async simulateRetention(opts: RetentionOptions): Promise<SimulationReport> {
+    if (!Number.isFinite(opts.capacity) || opts.capacity < 0) {
+      throw new LumindError("invalid_request", "simulateRetention: capacity must be >= 0");
+    }
+    const now = this.now();
+    const rows = this.db.prepare("SELECT * FROM memories WHERE status = 'active'").all() as MemoryRow[];
+    const items = rows.map((row) => {
+      const m = this.rowToMemory(row);
+      return {
+        id: m.id,
+        content: m.content,
+        createdAt: m.createdAt,
+        lastUsedAt: m.lastUsedAt,
+        useCount: m.useCount,
+        importance: m.importance,
+        quality: m.scores.quality,
+        pinned: m.metadata.pin === true,
+      };
+    });
+    return simulateRetention(items, {
+      capacity: Math.floor(opts.capacity),
+      now,
+      policy: opts.policy ?? "utility",
+      halfLifeDays: opts.halfLifeDays,
+    });
+  }
+
+  /** Close the underlying SQLite connection. */
+  close(): void {
+    this.db.close();
+  }
+}
+
+/** Create a local embedded Lumind client backed by an SQLite ledger. */
+export function createLumind(options: CreateLumindOptions): LumindClient {
+  return new LumindClient(options);
+}

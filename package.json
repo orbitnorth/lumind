@@ -1,0 +1,31 @@
+{
+  "name": "lumind",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Lumind: inspectable, budgeted, trustworthy memory layer for AI agents",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "exp": "node experiments/run-all.ts",
+    "exp:retention": "node experiments/e1-retention.ts",
+    "exp:retrieval": "node experiments/e2-retrieval.ts",
+    "exp:dedupe": "node experiments/e3-dedupe.ts",
+    "exp:contradiction": "node experiments/e4-contradiction.ts",
+    "exp:packing": "node experiments/e5-context-packing.ts",
+    "exp:cost": "node experiments/e6-cost-breakeven.ts",
+    "test": "node --test \"tests/**/*.test.ts\"",
+    "example:support": "node examples/support-agent/index.ts",
+    "example:coding": "node examples/coding-agent/index.ts",
+    "example:research": "node examples/research-agent/index.ts",
+    "mcp": "node packages/mcp/src/server.ts",
+    "inspector": "node apps/inspector/server.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^20",
+    "typescript": "^5"
+  },
+  "packageManager": "pnpm@12.23.0"
+}

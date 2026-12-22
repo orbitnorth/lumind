@@ -1,0 +1,289 @@
+// Shared Lumind types. Mirrors SDK-PLAN.md section 3, trimmed to the MVP surface.
+
+export type MemoryKind = "episodic" | "semantic" | "procedural" | "working";
+
+export type Scope = {
+  userId?: string;
+  agentId?: string;
+  sessionId?: string;
+  orgId?: string;
+  namespace?: string;
+};
+
+export type MemorySource = {
+  kind: "chat" | "document" | "tool" | "import";
+  uri?: string;
+  trust?: "trusted" | "untrusted";
+};
+
+export type MemoryStatus = "active" | "superseded" | "forgotten" | "quarantined";
+
+export type MemoryScores = {
+  duplicate: number;
+  contradiction: number;
+  staleness: number;
+  pii: number;
+  missingSource: number;
+  quality: number;
+};
+
+export type Memory = {
+  id: string;
+  scope: Scope;
+  kind: MemoryKind;
+  content: string;
+  contentHash: string;
+  source: MemorySource | null;
+  validAt: string;
+  invalidAt: string | null;
+  createdAt: string;
+  expiredAt: string | null;
+  status: MemoryStatus;
+  sensitivity: "normal" | "pii";
+  importance: number;
+  metadata: Record<string, unknown>;
+  version: number;
+  lastUsedAt: string | null;
+  useCount: number;
+  legalHold: boolean;
+  scores: MemoryScores;
+};
+
+export type RememberInput = {
+  content: string;
+  kind?: MemoryKind;
+  scope?: Scope;
+  source?: MemorySource;
+  validAt?: string;
+  invalidAt?: string;
+  importance?: number;
+  metadata?: Record<string, unknown>;
+  legalHold?: boolean;
+};
+
+export type DedupeMethod = "exact" | "minhash" | "embedding" | "cascade" | "off";
+
+export type RememberOptions = {
+  dedupe?: DedupeMethod;
+  contradiction?: "flag" | "off";
+};
+
+export type ContradictionCandidate = {
+  memoryId: string;
+  newerId: string;
+  kind: "contradiction" | "update";
+  confidence: number;
+  reason: string;
+};
+
+export type ReviewKind = "duplicate" | "contradiction" | "stale" | "pii";
+export type ReviewStatus = "open" | "resolved";
+export type ReviewAction = "keep" | "forget" | "supersede" | "redact";
+
+export type ReviewItem = {
+  id: string;
+  memoryId: string;
+  relatedId: string | null;
+  kind: ReviewKind;
+  status: ReviewStatus;
+  reason: string;
+  proposedAction: ReviewAction;
+  createdAt: string;
+  resolvedAt: string | null;
+  resolution: string | null;
+};
+
+export type RememberResult = {
+  memory: Memory;
+  duplicateOf: string | null;
+  contradictions: ContradictionCandidate[];
+  reviewItems: ReviewItem[];
+};
+
+export type RecallHit = {
+  memory: Memory;
+  score: number;
+  paths: { bm25: number; vector: number };
+  reason: string;
+};
+
+export type RecallRequest = {
+  query: string;
+  scope?: Scope;
+  k?: number;
+  kinds?: MemoryKind[];
+  includeNonActive?: boolean;
+};
+
+export type SectionFilter = {
+  kind?: MemoryKind;
+  pinned?: boolean;
+};
+
+export type SectionQuota = {
+  name: string;
+  share: number;
+  filter?: SectionFilter;
+};
+
+export type Placement = "relevance" | "start" | "end" | "sandwich";
+
+export type CostModel = {
+  inputPerMTok: number;
+  cachedInputPerMTok: number;
+  outputPerMTok: number;
+  cacheHitRate: number;
+};
+
+export type PackRequest = {
+  query: string;
+  budgetTokens: number;
+  scope?: Scope;
+  sections?: SectionQuota[];
+  placement?: Placement;
+  suppressContradictions?: boolean;
+  hybrid?: "auto" | "always" | "never";
+  k?: number;
+  cost?: Partial<CostModel>;
+  outputTokens?: number;
+};
+
+export type PackedItem = {
+  memoryId: string;
+  section: string;
+  rank: number;
+  score: number;
+  tokens: number;
+  position: number;
+  reason: string;
+  preview: string;
+};
+
+export type ExcludedReason = "budget" | "duplicate" | "contradiction" | "policy" | "low_score";
+
+export type ExcludedItem = {
+  memoryId: string;
+  reason: ExcludedReason;
+  detail: string;
+};
+
+export type Manifest = {
+  manifestVersion: 1;
+  requestId: string;
+  query: string;
+  budget: number;
+  used: number;
+  sections: { name: string; budget: number; used: number }[];
+  retrieval: {
+    method: "bm25" | "vector" | "rrf";
+    pathScores: { bm25: number; vector: number };
+    hybridRequested: "auto" | "always" | "never";
+  };
+  items: PackedItem[];
+  excluded: ExcludedItem[];
+  cache: { prefixHitTokens: number; cacheHitRate: number; estimatedSavingsUsd: number };
+  cost: {
+    inputUsd: number;
+    cachedInputUsd: number;
+    outputUsd: number;
+    totalUsd: number;
+    prices: { inputPerMTok: number; cachedInputPerMTok: number; outputPerMTok: number };
+    note: string;
+  };
+  adapter: { enabled: boolean; hits: number };
+};
+
+export type PackedContext = {
+  context: string;
+  tokens: number;
+  costUsd: number;
+  items: PackedItem[];
+  manifest: Manifest;
+};
+
+export type Policy = {
+  ttlDays?: number;
+  byKindTtlDays?: Partial<Record<MemoryKind, number>>;
+  requireScope?: boolean;
+  redaction: { pii: "mask" | "flag" | "off" };
+  legalHold?: boolean;
+  maxMemoryTokens?: number;
+};
+
+export type PolicyDecision = {
+  policy: string;
+  decision: "allow" | "mask" | "flag" | "deny";
+  reason: string;
+};
+
+export type SimulationReport = {
+  policy: "utility" | "fifo";
+  capacity: number;
+  candidates: number;
+  wouldKeep: { id: string; utility: number; content: string }[];
+  wouldForget: {
+    id: string;
+    content: string;
+    utility: number;
+    lastUsedAt: string | null;
+    reason: string;
+  }[];
+  tokensFreed: number;
+};
+
+export type InspectReport = {
+  memory: Memory;
+  versions: {
+    version: number;
+    content: string;
+    contentHash: string;
+    changedBy: string;
+    reason: string;
+    createdAt: string;
+  }[];
+  edges: { relation: string; memoryId: string; reason: string | null; createdAt: string }[];
+  retrievals: {
+    eventId: string;
+    at: string;
+    queryHash: string;
+    included: boolean;
+    rank: number | null;
+    score: number | null;
+    section: string | null;
+    reason: string | null;
+  }[];
+  retrievalCount: number;
+  reviews: ReviewItem[];
+  ledger: { id: number; event: string; actor: string; at: string; payload: unknown }[];
+};
+
+// Read-only view of one append-only ledger row.
+export type LedgerEventView = {
+  id: number;
+  entity: string;
+  entityId: string;
+  event: string;
+  payload: unknown;
+  actor: string;
+  at: string;
+};
+
+export type ForgetOptions = {
+  reason: string;
+  mode?: "soft" | "hard";
+};
+
+export type RetentionOptions = {
+  capacity: number;
+  policy?: "utility" | "fifo";
+  halfLifeDays?: number;
+};
+
+export type HealthReport = {
+  total: number;
+  byStatus: Record<string, number>;
+  duplicates: number;
+  contradictions: number;
+  pii: number;
+  score: number;
+};

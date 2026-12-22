@@ -1,0 +1,699 @@
+{
+  "experiment": "e4-contradiction",
+  "generatedAt": "2026-12-22T04:23:57.485Z",
+  "synthetic": true,
+  "description": "36 crafted memory pairs (14 contradictions, 10 updates, 8 compatible, 4 temporal). Three offline classifiers compared. The 'LLM check' arm could not be run without a model; it is recorded as untested, not approximated.",
+  "config": {
+    "cases": 36,
+    "methods": [
+      "rules",
+      "rules+embedding-gate",
+      "triples+exclusivity"
+    ],
+    "llmCheck": "NOT RUN"
+  },
+  "summary": [
+    {
+      "method": "rules",
+      "detectionRate": 0.778,
+      "falsePositiveRate": 0.5,
+      "detected": 14,
+      "falsePos": 9,
+      "conflicts": 18,
+      "nonConflicts": 18,
+      "perCase": [
+        {
+          "id": 1,
+          "label": "contradiction",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 2,
+          "label": "contradiction",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 3,
+          "label": "contradiction",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 4,
+          "label": "contradiction",
+          "predicted": "clear",
+          "correct": false
+        },
+        {
+          "id": 5,
+          "label": "contradiction",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 6,
+          "label": "contradiction",
+          "predicted": "clear",
+          "correct": false
+        },
+        {
+          "id": 7,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 8,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 9,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 10,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 11,
+          "label": "update",
+          "predicted": "clear",
+          "correct": false
+        },
+        {
+          "id": 12,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 13,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 14,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 15,
+          "label": "compatible",
+          "predicted": "flagged",
+          "correct": false
+        },
+        {
+          "id": 16,
+          "label": "compatible",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 17,
+          "label": "compatible",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 18,
+          "label": "compatible",
+          "predicted": "flagged",
+          "correct": false
+        },
+        {
+          "id": 19,
+          "label": "compatible",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 20,
+          "label": "compatible",
+          "predicted": "flagged",
+          "correct": false
+        },
+        {
+          "id": 21,
+          "label": "compatible",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 22,
+          "label": "compatible",
+          "predicted": "flagged",
+          "correct": false
+        },
+        {
+          "id": 23,
+          "label": "compatible",
+          "predicted": "flagged",
+          "correct": false
+        },
+        {
+          "id": 24,
+          "label": "compatible",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 25,
+          "label": "temporal",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 26,
+          "label": "temporal",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 27,
+          "label": "temporal",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 28,
+          "label": "temporal",
+          "predicted": "flagged",
+          "correct": false
+        },
+        {
+          "id": 29,
+          "label": "compatible",
+          "predicted": "flagged",
+          "correct": false
+        },
+        {
+          "id": 30,
+          "label": "compatible",
+          "predicted": "flagged",
+          "correct": false
+        },
+        {
+          "id": 31,
+          "label": "update",
+          "predicted": "clear",
+          "correct": false
+        },
+        {
+          "id": 32,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 33,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 34,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 35,
+          "label": "compatible",
+          "predicted": "flagged",
+          "correct": false
+        },
+        {
+          "id": 36,
+          "label": "temporal",
+          "predicted": "clear",
+          "correct": true
+        }
+      ]
+    },
+    {
+      "method": "rules+embedding-gate",
+      "detectionRate": 0.722,
+      "falsePositiveRate": 0.389,
+      "detected": 13,
+      "falsePos": 7,
+      "conflicts": 18,
+      "nonConflicts": 18,
+      "perCase": [
+        {
+          "id": 1,
+          "label": "contradiction",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 2,
+          "label": "contradiction",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 3,
+          "label": "contradiction",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 4,
+          "label": "contradiction",
+          "predicted": "clear",
+          "correct": false
+        },
+        {
+          "id": 5,
+          "label": "contradiction",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 6,
+          "label": "contradiction",
+          "predicted": "clear",
+          "correct": false
+        },
+        {
+          "id": 7,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 8,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 9,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 10,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 11,
+          "label": "update",
+          "predicted": "clear",
+          "correct": false
+        },
+        {
+          "id": 12,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 13,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 14,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 15,
+          "label": "compatible",
+          "predicted": "flagged",
+          "correct": false
+        },
+        {
+          "id": 16,
+          "label": "compatible",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 17,
+          "label": "compatible",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 18,
+          "label": "compatible",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 19,
+          "label": "compatible",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 20,
+          "label": "compatible",
+          "predicted": "flagged",
+          "correct": false
+        },
+        {
+          "id": 21,
+          "label": "compatible",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 22,
+          "label": "compatible",
+          "predicted": "flagged",
+          "correct": false
+        },
+        {
+          "id": 23,
+          "label": "compatible",
+          "predicted": "flagged",
+          "correct": false
+        },
+        {
+          "id": 24,
+          "label": "compatible",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 25,
+          "label": "temporal",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 26,
+          "label": "temporal",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 27,
+          "label": "temporal",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 28,
+          "label": "temporal",
+          "predicted": "flagged",
+          "correct": false
+        },
+        {
+          "id": 29,
+          "label": "compatible",
+          "predicted": "flagged",
+          "correct": false
+        },
+        {
+          "id": 30,
+          "label": "compatible",
+          "predicted": "flagged",
+          "correct": false
+        },
+        {
+          "id": 31,
+          "label": "update",
+          "predicted": "clear",
+          "correct": false
+        },
+        {
+          "id": 32,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 33,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 34,
+          "label": "update",
+          "predicted": "clear",
+          "correct": false
+        },
+        {
+          "id": 35,
+          "label": "compatible",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 36,
+          "label": "temporal",
+          "predicted": "clear",
+          "correct": true
+        }
+      ]
+    },
+    {
+      "method": "triples+exclusivity",
+      "detectionRate": 0.667,
+      "falsePositiveRate": 0.167,
+      "detected": 12,
+      "falsePos": 3,
+      "conflicts": 18,
+      "nonConflicts": 18,
+      "perCase": [
+        {
+          "id": 1,
+          "label": "contradiction",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 2,
+          "label": "contradiction",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 3,
+          "label": "contradiction",
+          "predicted": "clear",
+          "correct": false
+        },
+        {
+          "id": 4,
+          "label": "contradiction",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 5,
+          "label": "contradiction",
+          "predicted": "clear",
+          "correct": false
+        },
+        {
+          "id": 6,
+          "label": "contradiction",
+          "predicted": "clear",
+          "correct": false
+        },
+        {
+          "id": 7,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 8,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 9,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 10,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 11,
+          "label": "update",
+          "predicted": "clear",
+          "correct": false
+        },
+        {
+          "id": 12,
+          "label": "update",
+          "predicted": "clear",
+          "correct": false
+        },
+        {
+          "id": 13,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 14,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 15,
+          "label": "compatible",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 16,
+          "label": "compatible",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 17,
+          "label": "compatible",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 18,
+          "label": "compatible",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 19,
+          "label": "compatible",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 20,
+          "label": "compatible",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 21,
+          "label": "compatible",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 22,
+          "label": "compatible",
+          "predicted": "flagged",
+          "correct": false
+        },
+        {
+          "id": 23,
+          "label": "compatible",
+          "predicted": "flagged",
+          "correct": false
+        },
+        {
+          "id": 24,
+          "label": "compatible",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 25,
+          "label": "temporal",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 26,
+          "label": "temporal",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 27,
+          "label": "temporal",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 28,
+          "label": "temporal",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 29,
+          "label": "compatible",
+          "predicted": "flagged",
+          "correct": false
+        },
+        {
+          "id": 30,
+          "label": "compatible",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 31,
+          "label": "update",
+          "predicted": "clear",
+          "correct": false
+        },
+        {
+          "id": 32,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 33,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 34,
+          "label": "update",
+          "predicted": "flagged",
+          "correct": true
+        },
+        {
+          "id": 35,
+          "label": "compatible",
+          "predicted": "clear",
+          "correct": true
+        },
+        {
+          "id": 36,
+          "label": "temporal",
+          "predicted": "clear",
+          "correct": true
+        }
+      ]
+    }
+  ],
+  "verdict": "Detection (contradiction+update): rules 0.778, gated 0.722, triples 0.667. False positives on compatible+temporal: rules 0.5, gated 0.389, triples 0.167. LLM judge NOT RUN (offline environment)."
+}

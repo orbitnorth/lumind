@@ -1,0 +1,10 @@
+{
+  "name": "@lumind/sdk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Lumind SDK: createLumind with remember/recall/pack/inspect/forget",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

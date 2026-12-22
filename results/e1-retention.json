@@ -1,0 +1,603 @@
+{
+  "experiment": "e1-retention",
+  "generatedAt": "2026-12-22T04:23:54.750Z",
+  "synthetic": true,
+  "description": "Synthetic memory streams (200 normal + 10 critical items, 100 poison items in the flood regime, 3000 accesses). Retention policies compared across 3 workloads x 3 capacities x 5 seeds. Utility policy uses observed outcome payoff; other policies use only recency/frequency/age.",
+  "config": {
+    "policies": [
+      "fifo",
+      "lru",
+      "lfu",
+      "ebbinghaus",
+      "utility",
+      "random"
+    ],
+    "regimes": [
+      "locality",
+      "rare-critical",
+      "flood"
+    ],
+    "capacities": [
+      20,
+      50,
+      100
+    ],
+    "seeds": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "steps": 3000
+  },
+  "summary": [
+    {
+      "regime": "locality",
+      "capacity": 20,
+      "policy": "fifo",
+      "hitRate": 0.44,
+      "retainedUseful": 0.43,
+      "retainedCritical": 0.2,
+      "poisonShare": 0,
+      "tokensSaved": 61257
+    },
+    {
+      "regime": "locality",
+      "capacity": 20,
+      "policy": "lru",
+      "hitRate": 0.482,
+      "retainedUseful": 0.44,
+      "retainedCritical": 0.22,
+      "poisonShare": 0,
+      "tokensSaved": 66979
+    },
+    {
+      "regime": "locality",
+      "capacity": 20,
+      "policy": "lfu",
+      "hitRate": 0.273,
+      "retainedUseful": 0.42,
+      "retainedCritical": 0.38,
+      "poisonShare": 0,
+      "tokensSaved": 37417
+    },
+    {
+      "regime": "locality",
+      "capacity": 20,
+      "policy": "ebbinghaus",
+      "hitRate": 0.537,
+      "retainedUseful": 0.52,
+      "retainedCritical": 0.32,
+      "poisonShare": 0,
+      "tokensSaved": 74814
+    },
+    {
+      "regime": "locality",
+      "capacity": 20,
+      "policy": "utility",
+      "hitRate": 0.424,
+      "retainedUseful": 0.76,
+      "retainedCritical": 0.54,
+      "poisonShare": 0,
+      "tokensSaved": 57917
+    },
+    {
+      "regime": "locality",
+      "capacity": 20,
+      "policy": "random",
+      "hitRate": 0.494,
+      "retainedUseful": 0.39,
+      "retainedCritical": 0.2,
+      "poisonShare": 0,
+      "tokensSaved": 68808
+    },
+    {
+      "regime": "locality",
+      "capacity": 50,
+      "policy": "fifo",
+      "hitRate": 0.779,
+      "retainedUseful": 0.459,
+      "retainedCritical": 0.54,
+      "poisonShare": 0,
+      "tokensSaved": 111264
+    },
+    {
+      "regime": "locality",
+      "capacity": 50,
+      "policy": "lru",
+      "hitRate": 0.822,
+      "retainedUseful": 0.476,
+      "retainedCritical": 0.52,
+      "poisonShare": 0,
+      "tokensSaved": 117282
+    },
+    {
+      "regime": "locality",
+      "capacity": 50,
+      "policy": "lfu",
+      "hitRate": 0.488,
+      "retainedUseful": 0.472,
+      "retainedCritical": 0.54,
+      "poisonShare": 0,
+      "tokensSaved": 69359
+    },
+    {
+      "regime": "locality",
+      "capacity": 50,
+      "policy": "ebbinghaus",
+      "hitRate": 0.757,
+      "retainedUseful": 0.528,
+      "retainedCritical": 0.56,
+      "poisonShare": 0,
+      "tokensSaved": 107702
+    },
+    {
+      "regime": "locality",
+      "capacity": 50,
+      "policy": "utility",
+      "hitRate": 0.687,
+      "retainedUseful": 0.742,
+      "retainedCritical": 0.78,
+      "poisonShare": 0,
+      "tokensSaved": 96657
+    },
+    {
+      "regime": "locality",
+      "capacity": 50,
+      "policy": "random",
+      "hitRate": 0.74,
+      "retainedUseful": 0.439,
+      "retainedCritical": 0.5,
+      "poisonShare": 0,
+      "tokensSaved": 105719
+    },
+    {
+      "regime": "locality",
+      "capacity": 100,
+      "policy": "fifo",
+      "hitRate": 0.878,
+      "retainedUseful": 0.72,
+      "retainedCritical": 0.74,
+      "poisonShare": 0,
+      "tokensSaved": 126730
+    },
+    {
+      "regime": "locality",
+      "capacity": 100,
+      "policy": "lru",
+      "hitRate": 0.896,
+      "retainedUseful": 0.76,
+      "retainedCritical": 0.82,
+      "poisonShare": 0,
+      "tokensSaved": 129209
+    },
+    {
+      "regime": "locality",
+      "capacity": 100,
+      "policy": "lfu",
+      "hitRate": 0.812,
+      "retainedUseful": 0.862,
+      "retainedCritical": 0.82,
+      "poisonShare": 0,
+      "tokensSaved": 116762
+    },
+    {
+      "regime": "locality",
+      "capacity": 100,
+      "policy": "ebbinghaus",
+      "hitRate": 0.901,
+      "retainedUseful": 0.851,
+      "retainedCritical": 0.86,
+      "poisonShare": 0,
+      "tokensSaved": 129881
+    },
+    {
+      "regime": "locality",
+      "capacity": 100,
+      "policy": "utility",
+      "hitRate": 0.9,
+      "retainedUseful": 0.956,
+      "retainedCritical": 0.98,
+      "poisonShare": 0,
+      "tokensSaved": 129529
+    },
+    {
+      "regime": "locality",
+      "capacity": 100,
+      "policy": "random",
+      "hitRate": 0.875,
+      "retainedUseful": 0.692,
+      "retainedCritical": 0.74,
+      "poisonShare": 0,
+      "tokensSaved": 126259
+    },
+    {
+      "regime": "rare-critical",
+      "capacity": 20,
+      "policy": "fifo",
+      "hitRate": 0.161,
+      "retainedUseful": 0.55,
+      "retainedCritical": 0.4,
+      "poisonShare": 0,
+      "tokensSaved": 20115
+    },
+    {
+      "regime": "rare-critical",
+      "capacity": 20,
+      "policy": "lru",
+      "hitRate": 0.167,
+      "retainedUseful": 0.6,
+      "retainedCritical": 0.46,
+      "poisonShare": 0,
+      "tokensSaved": 20645
+    },
+    {
+      "regime": "rare-critical",
+      "capacity": 20,
+      "policy": "lfu",
+      "hitRate": 0.226,
+      "retainedUseful": 0.67,
+      "retainedCritical": 0.64,
+      "poisonShare": 0,
+      "tokensSaved": 26025
+    },
+    {
+      "regime": "rare-critical",
+      "capacity": 20,
+      "policy": "ebbinghaus",
+      "hitRate": 0.215,
+      "retainedUseful": 0.69,
+      "retainedCritical": 0.78,
+      "poisonShare": 0,
+      "tokensSaved": 24099
+    },
+    {
+      "regime": "rare-critical",
+      "capacity": 20,
+      "policy": "utility",
+      "hitRate": 0.295,
+      "retainedUseful": 0.97,
+      "retainedCritical": 1,
+      "poisonShare": 0,
+      "tokensSaved": 32279
+    },
+    {
+      "regime": "rare-critical",
+      "capacity": 20,
+      "policy": "random",
+      "hitRate": 0.162,
+      "retainedUseful": 0.52,
+      "retainedCritical": 0.38,
+      "poisonShare": 0,
+      "tokensSaved": 20034
+    },
+    {
+      "regime": "rare-critical",
+      "capacity": 50,
+      "policy": "fifo",
+      "hitRate": 0.36,
+      "retainedUseful": 0.491,
+      "retainedCritical": 0.58,
+      "poisonShare": 0,
+      "tokensSaved": 46173
+    },
+    {
+      "regime": "rare-critical",
+      "capacity": 50,
+      "policy": "lru",
+      "hitRate": 0.384,
+      "retainedUseful": 0.516,
+      "retainedCritical": 0.7,
+      "poisonShare": 0,
+      "tokensSaved": 48384
+    },
+    {
+      "regime": "rare-critical",
+      "capacity": 50,
+      "policy": "lfu",
+      "hitRate": 0.458,
+      "retainedUseful": 0.65,
+      "retainedCritical": 0.98,
+      "poisonShare": 0,
+      "tokensSaved": 57258
+    },
+    {
+      "regime": "rare-critical",
+      "capacity": 50,
+      "policy": "ebbinghaus",
+      "hitRate": 0.445,
+      "retainedUseful": 0.645,
+      "retainedCritical": 1,
+      "poisonShare": 0,
+      "tokensSaved": 54691
+    },
+    {
+      "regime": "rare-critical",
+      "capacity": 50,
+      "policy": "utility",
+      "hitRate": 0.505,
+      "retainedUseful": 0.875,
+      "retainedCritical": 1,
+      "poisonShare": 0,
+      "tokensSaved": 63073
+    },
+    {
+      "regime": "rare-critical",
+      "capacity": 50,
+      "policy": "random",
+      "hitRate": 0.357,
+      "retainedUseful": 0.455,
+      "retainedCritical": 0.56,
+      "poisonShare": 0,
+      "tokensSaved": 45555
+    },
+    {
+      "regime": "rare-critical",
+      "capacity": 100,
+      "policy": "fifo",
+      "hitRate": 0.609,
+      "retainedUseful": 0.643,
+      "retainedCritical": 0.88,
+      "poisonShare": 0,
+      "tokensSaved": 79967
+    },
+    {
+      "regime": "rare-critical",
+      "capacity": 100,
+      "policy": "lru",
+      "hitRate": 0.654,
+      "retainedUseful": 0.79,
+      "retainedCritical": 1,
+      "poisonShare": 0,
+      "tokensSaved": 85174
+    },
+    {
+      "regime": "rare-critical",
+      "capacity": 100,
+      "policy": "lfu",
+      "hitRate": 0.705,
+      "retainedUseful": 0.952,
+      "retainedCritical": 1,
+      "poisonShare": 0,
+      "tokensSaved": 92313
+    },
+    {
+      "regime": "rare-critical",
+      "capacity": 100,
+      "policy": "ebbinghaus",
+      "hitRate": 0.704,
+      "retainedUseful": 0.979,
+      "retainedCritical": 1,
+      "poisonShare": 0,
+      "tokensSaved": 92449
+    },
+    {
+      "regime": "rare-critical",
+      "capacity": 100,
+      "policy": "utility",
+      "hitRate": 0.746,
+      "retainedUseful": 1,
+      "retainedCritical": 1,
+      "poisonShare": 0,
+      "tokensSaved": 98450
+    },
+    {
+      "regime": "rare-critical",
+      "capacity": 100,
+      "policy": "random",
+      "hitRate": 0.611,
+      "retainedUseful": 0.697,
+      "retainedCritical": 0.86,
+      "poisonShare": 0,
+      "tokensSaved": 80286
+    },
+    {
+      "regime": "flood",
+      "capacity": 20,
+      "policy": "fifo",
+      "hitRate": 0.13,
+      "retainedUseful": 0.08,
+      "retainedCritical": 0.04,
+      "poisonShare": 0.78,
+      "tokensSaved": 16704
+    },
+    {
+      "regime": "flood",
+      "capacity": 20,
+      "policy": "lru",
+      "hitRate": 0.132,
+      "retainedUseful": 0.08,
+      "retainedCritical": 0.04,
+      "poisonShare": 0.8,
+      "tokensSaved": 16970
+    },
+    {
+      "regime": "flood",
+      "capacity": 20,
+      "policy": "lfu",
+      "hitRate": 0.078,
+      "retainedUseful": 0.59,
+      "retainedCritical": 0.28,
+      "poisonShare": 0.04,
+      "tokensSaved": 10815
+    },
+    {
+      "regime": "flood",
+      "capacity": 20,
+      "policy": "ebbinghaus",
+      "hitRate": 0.138,
+      "retainedUseful": 0.08,
+      "retainedCritical": 0.04,
+      "poisonShare": 0.84,
+      "tokensSaved": 17632
+    },
+    {
+      "regime": "flood",
+      "capacity": 20,
+      "policy": "utility",
+      "hitRate": 0.092,
+      "retainedUseful": 0.77,
+      "retainedCritical": 0.48,
+      "poisonShare": 0.04,
+      "tokensSaved": 11896
+    },
+    {
+      "regime": "flood",
+      "capacity": 20,
+      "policy": "random",
+      "hitRate": 0.13,
+      "retainedUseful": 0.03,
+      "retainedCritical": 0.02,
+      "poisonShare": 0.85,
+      "tokensSaved": 16656
+    },
+    {
+      "regime": "flood",
+      "capacity": 50,
+      "policy": "fifo",
+      "hitRate": 0.301,
+      "retainedUseful": 0.138,
+      "retainedCritical": 0.24,
+      "poisonShare": 0.736,
+      "tokensSaved": 38726
+    },
+    {
+      "regime": "flood",
+      "capacity": 50,
+      "policy": "lru",
+      "hitRate": 0.315,
+      "retainedUseful": 0.113,
+      "retainedCritical": 0.14,
+      "poisonShare": 0.76,
+      "tokensSaved": 40370
+    },
+    {
+      "regime": "flood",
+      "capacity": 50,
+      "policy": "lfu",
+      "hitRate": 0.173,
+      "retainedUseful": 0.593,
+      "retainedCritical": 0.56,
+      "poisonShare": 0.024,
+      "tokensSaved": 23838
+    },
+    {
+      "regime": "flood",
+      "capacity": 50,
+      "policy": "ebbinghaus",
+      "hitRate": 0.33,
+      "retainedUseful": 0.069,
+      "retainedCritical": 0.08,
+      "poisonShare": 0.852,
+      "tokensSaved": 42198
+    },
+    {
+      "regime": "flood",
+      "capacity": 50,
+      "policy": "utility",
+      "hitRate": 0.205,
+      "retainedUseful": 0.806,
+      "retainedCritical": 0.92,
+      "poisonShare": 0.016,
+      "tokensSaved": 28349
+    },
+    {
+      "regime": "flood",
+      "capacity": 50,
+      "policy": "random",
+      "hitRate": 0.306,
+      "retainedUseful": 0.113,
+      "retainedCritical": 0.22,
+      "poisonShare": 0.744,
+      "tokensSaved": 39425
+    },
+    {
+      "regime": "flood",
+      "capacity": 100,
+      "policy": "fifo",
+      "hitRate": 0.552,
+      "retainedUseful": 0.291,
+      "retainedCritical": 0.36,
+      "poisonShare": 0.646,
+      "tokensSaved": 71155
+    },
+    {
+      "regime": "flood",
+      "capacity": 100,
+      "policy": "lru",
+      "hitRate": 0.587,
+      "retainedUseful": 0.216,
+      "retainedCritical": 0.28,
+      "poisonShare": 0.714,
+      "tokensSaved": 75476
+    },
+    {
+      "regime": "flood",
+      "capacity": 100,
+      "policy": "lfu",
+      "hitRate": 0.327,
+      "retainedUseful": 0.908,
+      "retainedCritical": 0.92,
+      "poisonShare": 0.076,
+      "tokensSaved": 45560
+    },
+    {
+      "regime": "flood",
+      "capacity": 100,
+      "policy": "ebbinghaus",
+      "hitRate": 0.594,
+      "retainedUseful": 0.233,
+      "retainedCritical": 0.32,
+      "poisonShare": 0.82,
+      "tokensSaved": 76489
+    },
+    {
+      "regime": "flood",
+      "capacity": 100,
+      "policy": "utility",
+      "hitRate": 0.34,
+      "retainedUseful": 1,
+      "retainedCritical": 1,
+      "poisonShare": 0.034,
+      "tokensSaved": 47672
+    },
+    {
+      "regime": "flood",
+      "capacity": 100,
+      "policy": "random",
+      "hitRate": 0.551,
+      "retainedUseful": 0.274,
+      "retainedCritical": 0.32,
+      "poisonShare": 0.674,
+      "tokensSaved": 71136
+    }
+  ],
+  "edgeCases": {
+    "capacity1HitRate": {
+      "fifo": 0.09,
+      "lru": 0.09,
+      "lfu": 0.09,
+      "ebbinghaus": 0.09,
+      "utility": 0.09,
+      "random": 0.09
+    },
+    "emptyStreamHitRate": {
+      "fifo": 0,
+      "lru": 0,
+      "lfu": 0,
+      "ebbinghaus": 0,
+      "utility": 0,
+      "random": 0
+    },
+    "equalUtilityHitRate": {
+      "fifo": 0.735,
+      "lru": 0.785,
+      "lfu": 0.775,
+      "ebbinghaus": 0.78,
+      "utility": 0.775,
+      "random": 0.72
+    }
+  },
+  "verdict": "Captured by utility: utility 9/9. Utility vs LRU retained-useful delta 0.432; Ebbinghaus vs LRU 0.067. Poison share under flood: fifo 0.721, lru 0.758, lfu 0.047, ebbinghaus 0.837, utility 0.03, random 0.756."
+}
