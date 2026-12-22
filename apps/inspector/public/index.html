@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Lumind · memory inspector</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ctext x='16' y='24' font-size='24' text-anchor='middle' fill='%23f4c96b'%3E%E2%9C%A6%3C/text%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="starfield" aria-hidden="true"></div>
+
+    <header class="topbar">
+      <a class="brand" href="#/overview">
+        <span class="star" aria-hidden="true">✦</span>
+        <span class="brand-name">Lumind</span>
+        <span class="brand-sub">memory inspector</span>
+      </a>
+      <nav class="main-nav" id="main-nav" aria-label="Pages">
+        <a href="#/overview" data-nav="overview">Overview</a>
+        <a href="#/agents" data-nav="agents">Agents</a>
+        <a href="#/memories" data-nav="memories">Memories</a>
+        <a href="#/pack" data-nav="pack">Pack</a>
+        <a href="#/ledger" data-nav="ledger">Ledger</a>
+      </nav>
+      <label class="agent-switch">
+        <span>Agent</span>
+        <select id="agent-switcher" aria-label="Selected agent"></select>
+      </label>
+    </header>
+
+    <main id="app" class="page" aria-live="polite"></main>
+
+    <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+    <aside id="drawer" class="drawer" hidden aria-label="Memory detail"></aside>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
