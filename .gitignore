@@ -40,3 +40,14 @@ desktop.ini
 
 # captured screenshots
 .screenshots/
+
+# tooling caches
+.turbo/
+.vercel/
+.cache/
+.eslintcache
+*.local
+
+# test artifacts
+test-results/
+playwright-report/

@@ -211,7 +211,7 @@ pnpm web        # http://localhost:3002
 pnpm web:build  # production build
 ```
 
-The site is dark-only, responsive, reduced-motion aware and uses system font stacks (no remote
+The site is light and mem0-inspired, responsive, reduced-motion aware and uses system font stacks (no remote
 fonts). `/docs/overview.html` serves the monorepo document at `docs/overview.html` without copying it.
 
 ## Web interface (memory inspector)
