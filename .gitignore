@@ -42,6 +42,9 @@ desktop.ini
 # captured screenshots
 .screenshots/
 
+# internal plans and strategy notes (never publish)
+plans/
+
 # tooling caches
 .turbo/
 .vercel/
