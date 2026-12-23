@@ -6,7 +6,7 @@
   "author": "OrbitNorth (https://orbitnorth.space)",
   "repository": {
     "type": "git",
-    "url": "https://github.com/orbitnorth/lumind",
+    "url": "git+https://github.com/orbitnorth/lumind.git",
     "directory": "packages/sdk"
   },
   "homepage": "https://github.com/orbitnorth/lumind#readme",
