@@ -1,16 +1,21 @@
+#!/usr/bin/env node
 // Minimal MCP server over stdio (newline-delimited JSON-RPC 2.0).
 //
 // No MCP SDK is installed, so this implements the small part of the protocol
 // the tools need: initialize, ping, tools/list, tools/call, and notifications.
 // stdout is the protocol channel; all logging goes to stderr.
 //
-// Run: LUMIND_DB_PATH=./memory.db node packages/mcp/src/server.ts
+// Run: node packages/mcp/src/server.ts --db ./memory.db
+//   or: LUMIND_DB_PATH=./memory.db node packages/mcp/src/server.ts
 
 import { createInterface } from "node:readline";
 import { createLumind } from "../../sdk/src/index.ts";
 import { TOOL_DEFS, callTool } from "./tools.ts";
 
-const dbPath = process.env.LUMIND_DB_PATH ?? ":memory:";
+const argv = process.argv.slice(2);
+const dbFlag = argv.indexOf("--db");
+const dbPath =
+  (dbFlag >= 0 ? argv[dbFlag + 1] : undefined) ?? process.env.LUMIND_DB_PATH ?? ":memory:";
 const lm = createLumind({ dbPath });
 const embedding = lm.embeddingInfo();
 const tokens = lm.tokenizerInfo();

@@ -92,7 +92,12 @@ export type LocalEmbeddingOptions = {
 };
 
 export function defaultModelCacheDir(): string {
-  return process.env.LUMIND_MODEL_CACHE ?? fileURLToPath(new URL("../../../data/models", import.meta.url));
+  if (process.env.LUMIND_MODEL_CACHE) return process.env.LUMIND_MODEL_CACHE;
+  // In the repo, keep using <repo>/data/models. When installed from npm the
+  // package sits in node_modules, so fall back to the project's own data dir.
+  const repoRelative = fileURLToPath(new URL("../../../data/models", import.meta.url));
+  if (existsSync(repoRelative)) return repoRelative;
+  return join(process.cwd(), "data", "models");
 }
 
 /** True when the ONNX model files are already cached on disk. */

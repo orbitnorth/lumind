@@ -1,0 +1,72 @@
+# lumind
+
+Inspectable, budgeted memory for AI agents. One package with the SDK, the core ledger and packer,
+the adapters, and the MCP server binary.
+
+## Install
+
+```bash
+pnpm add lumind
+# optional: the local ONNX embedder (falls back to a labelled hash embedding without it)
+pnpm add @huggingface/transformers
+```
+
+Node 24+ is required.
+
+## Use
+
+```ts
+import { createLumind } from "lumind";
+
+const lm = createLumind({ dbPath: "./memory.db" });
+
+const { memory } = await lm.remember({
+  content: "Customer prefers invoices by email.",
+  scope: { userId: "usr_42" },
+  source: { kind: "chat", trust: "trusted" },
+});
+
+const packed = await lm.pack({ query: "How should I invoice?", scope: { userId: "usr_42" }, budgetTokens: 400 });
+console.log(packed.context);
+console.log(packed.manifest.items, packed.manifest.excluded);
+
+await lm.forget(memory.id, { reason: "customer request" });
+lm.close();
+```
+
+Adapters have their own subpaths:
+
+```ts
+import { createInMemoryAdapter } from "lumind/adapters";
+import { createSqliteAdapter } from "lumind/adapters/sqlite";
+```
+
+The MCP server is installed as `lumind-mcp`:
+
+```bash
+npx lumind-mcp --db ./memory.db
+```
+
+```json
+{
+  "mcpServers": {
+    "lumind": { "command": "lumind-mcp", "args": ["--db", "./memory.db"] }
+  }
+}
+```
+
+## What is inside
+
+- Append-only SQLite ledger with provenance, versions, reviews and retrieval log
+- Policy-gated writes: scopes, TTL, PII masking, legal hold
+- Dedupe (exact, MinHash, embedding) and contradiction review, never auto-merge
+- Quota-first, placement-aware context packer with a manifest for every read
+- Utility-based retention simulation
+- In-memory and SQLite adapters
+- MCP server: `memory_remember`, `memory_recall`, `memory_pack`, `memory_forget`, `memory_inspect`
+
+The ledger is the source of truth. Nothing destructive happens without an explicit call.
+
+## License
+
+Apache-2.0. See `LICENSE` and `NOTICE` in this package.

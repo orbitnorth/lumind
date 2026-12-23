@@ -1,10 +1,83 @@
 {
-  "name": "@lumind/sdk",
+  "name": "lumind",
   "version": "0.1.0",
-  "private": true,
+  "description": "Inspectable, budgeted memory for AI agents: ledger, context compiler with manifest, MCP server. Local-first TypeScript.",
+  "license": "Apache-2.0",
+  "author": "OrbitNorth (https://orbitnorth.space)",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/orbitnorth/lumind",
+    "directory": "packages/sdk"
+  },
+  "homepage": "https://github.com/orbitnorth/lumind#readme",
+  "bugs": {
+    "url": "https://github.com/orbitnorth/lumind/issues"
+  },
+  "keywords": [
+    "ai-agents",
+    "agent-memory",
+    "memory",
+    "mcp",
+    "model-context-protocol",
+    "llm",
+    "typescript",
+    "sqlite",
+    "embeddings",
+    "rag",
+    "context-engineering",
+    "local-first"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
   "type": "module",
-  "description": "Lumind SDK: createLumind with remember/recall/pack/inspect/forget",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./adapters": {
+      "types": "./dist/adapters/src/index.d.ts",
+      "import": "./dist/adapters/src/index.js"
+    },
+    "./adapters/sqlite": {
+      "types": "./dist/adapters/src/sqlite.d.ts",
+      "import": "./dist/adapters/src/sqlite.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp/src/server.d.ts",
+      "import": "./dist/mcp/src/server.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "lumind-mcp": "./dist/mcp/src/server.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "sideEffects": false,
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && node scripts/postbuild.mjs",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "gpt-tokenizer": "^4.1.2"
+  },
+  "peerDependencies": {
+    "@huggingface/transformers": "^4.3.2"
+  },
+  "peerDependenciesMeta": {
+    "@huggingface/transformers": {
+      "optional": true
+    }
   }
 }
