@@ -9,7 +9,7 @@
     "url": "git+https://github.com/orbitnorth/lumind.git",
     "directory": "packages/sdk"
   },
-  "homepage": "https://github.com/orbitnorth/lumind#readme",
+  "homepage": "https://lumind.si",
   "bugs": {
     "url": "https://github.com/orbitnorth/lumind/issues"
   },

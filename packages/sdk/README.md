@@ -3,6 +3,8 @@
 Inspectable, budgeted memory for AI agents. One package with the SDK, the core ledger and packer,
 the adapters, and the MCP server binary.
 
+[Website](https://lumind.si) · [Source](https://github.com/orbitnorth/lumind) · Apache-2.0
+
 ## Install
 
 ```bash

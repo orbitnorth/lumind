@@ -1,15 +1,29 @@
 <p align="center">
-  <img src=".github/assets/readme-hero.png" alt="Lumind - your agent's memory, with a receipt" width="100%" />
+  <img src=".github/assets/readme-hero.png" alt="Lumind - your agent's memory, with a receipt" width="720" />
 </p>
 
-# Lumind
+<h1 align="center">Lumind</h1>
 
-**Inspectable, budgeted memory for AI agents: ledger, context compiler with manifest, MCP server. Local-first TypeScript.**
+<p align="center">
+  <strong>Inspectable, budgeted memory for AI agents.</strong><br/>
+  An append-only ledger, a context compiler with a manifest for every read, and an MCP server.
+  Local-first TypeScript.
+</p>
 
-[![tests](https://img.shields.io/badge/tests-42%20passing-brightgreen)](#tests)
-[![license](https://img.shields.io/badge/license-Apache--2.0-blue)](#license-and-open-core)
-[![node](https://img.shields.io/badge/node-%3E%3D24-informational)](#quickstart)
-[![MCP](https://img.shields.io/badge/MCP-stdio-7c6cf0)](#mcp-server)
+<p align="center">
+  <a href="https://www.npmjs.com/package/lumind"><img alt="npm" src="https://img.shields.io/npm/v/lumind?color=7c6cf0" /></a>
+  <a href="#tests"><img alt="tests" src="https://img.shields.io/badge/tests-42%20passing-brightgreen" /></a>
+  <a href="#license-and-open-core"><img alt="license" src="https://img.shields.io/badge/license-Apache--2.0-blue" /></a>
+  <a href="#quickstart"><img alt="node" src="https://img.shields.io/badge/node-%3E%3D24-informational" /></a>
+  <a href="#mcp-server"><img alt="MCP" src="https://img.shields.io/badge/MCP-stdio-7c6cf0" /></a>
+</p>
+
+<p align="center">
+  <a href="https://lumind.si">lumind.si</a> ·
+  <a href="https://www.npmjs.com/package/lumind">npm</a> ·
+  <a href="#quickstart">quickstart</a> ·
+  <a href="docs/overview.html">overview</a>
+</p>
 
 Most agent memory is a black box: it writes junk, contradicts itself, never forgets and leaves no
 audit trail. Lumind is the control plane around the store you already have - an append-only ledger
@@ -92,6 +106,7 @@ simulated from a disclosed model and E6 is an explicit cost model. Raw numbers a
 ## Docs and links
 
 - [docs/overview.html](docs/overview.html) - self-contained visual overview (open it in a browser)
+- Website: https://lumind.si
 - npm: https://www.npmjs.com/package/lumind
 - Inspector: `pnpm inspector` -> http://localhost:3001
 - MCP server: [packages/mcp](packages/mcp)
