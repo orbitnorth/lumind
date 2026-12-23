@@ -83,7 +83,7 @@ lm.close();
 
 | Path | What it is |
 | ---- | ---------- |
-| `apps/web/` | Next.js 16 marketing site (shadcn/ui, Tailwind, App Router): one page, the free plan, docs link (`pnpm web`) |
+| `apps/web/` | Next.js 16 marketing site plus the docs section (`/docs`): shadcn/ui, Tailwind, App Router (`pnpm web`) |
 | `apps/inspector/` | Local memory inspector: `node:http` JSON API + one static page with hash-routed screens (`pnpm inspector`) |
 | `packages/core/` | Types, SQLite ledger, policy engine, scorers, contradiction check, quota packer, manifest, retention simulation, embedding providers and tokenizer |
 | `packages/sdk/` | `createLumind({ dbPath, adapter?, clock?, policy?, cost?, embedding?, tokenizer? })` with `remember`, `recall`, `pack`, `inspect`, `forget`, `review`, `resolveReview`, `simulateRetention`, `reembed`, `embeddingStatus`, `list`, `ledger` |
@@ -214,10 +214,14 @@ Tools: `memory_remember`, `memory_recall`, `memory_pack`, `memory_forget`, `memo
 tokenizer on stderr; `LUMIND_EMBEDDING`, `LUMIND_TOKENIZER` and `LUMIND_MODEL_CACHE` configure them
 (see the quickstart).
 
-## Marketing site (apps/web)
+## Marketing site and docs (apps/web)
 
-One-page Next.js 16 site for Lumind: hero, how it works, plans (one free plan plus a partnerships
-card), questions and footer. No auth, no dashboard, no billing.
+Next.js 16 marketing site plus the Lumind documentation. The landing page lives in
+`src/app/(marketing)/` with its own layout; the docs live in `src/app/docs/` behind a docs shell
+(`src/components/docs/`, nav in `src/lib/docs-nav.ts`). No auth, no dashboard, no billing.
+
+Docs pages: Overview, Quickstart, SDK reference, Architecture, Adapters & self-hosting, MCP
+server, Inspector, FAQ - at http://localhost:3002/docs
 
 ```bash
 pnpm install    # once
@@ -225,8 +229,8 @@ pnpm web        # http://localhost:3002
 pnpm web:build  # production build
 ```
 
-The site is light and mem0-inspired, responsive, reduced-motion aware and uses system font stacks (no remote
-fonts). `/docs/overview.html` serves the monorepo document at `docs/overview.html` without copying it.
+The site is light and mem0-inspired, responsive, reduced-motion aware and uses system font stacks (no
+remote fonts). `/docs/overview.html` still serves the monorepo document at `docs/overview.html`.
 
 ## Web interface (memory inspector)
 
