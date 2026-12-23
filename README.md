@@ -1,7 +1,3 @@
-<p align="center">
-  <img src=".github/assets/readme-hero.png" alt="Lumind - your agent's memory, with a receipt" width="720" />
-</p>
-
 <h1 align="center">Lumind</h1>
 
 <p align="center">
