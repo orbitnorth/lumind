@@ -5,7 +5,9 @@
 // retention simulation. An optional adapter mirrors writes/deletes to an
 // external store; the ledger remains the source of truth.
 //
-// Everything local: no network, no API keys, deterministic hash embeddings.
+// Everything local: no network by default. Embeddings come from a local ONNX
+// MiniLM model when its files are cached, with the labelled hashed n-gram
+// fallback otherwise (see packages/core/src/embeddings.ts).
 
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -30,6 +32,8 @@ import {
   redactPii,
   requestId,
   resolveCostModel,
+  resolveEmbeddingProvider,
+  resolveTokenizer,
   rrfFuse,
   round,
   scanPii,
@@ -40,6 +44,7 @@ import {
   openLedger,
   memoryId,
   reviewId,
+  toVector,
 } from "../../core/src/index.ts";
 import type {
   Adapter,
@@ -48,6 +53,8 @@ import type {
 import type {
   ContradictionCandidate,
   CostModel,
+  EmbeddingChoice,
+  EmbeddingProvider,
   ForgetOptions,
   InspectReport,
   LedgerEventView,
@@ -72,6 +79,8 @@ import type {
   ReviewStatus,
   Scope,
   SimulationReport,
+  Tokenizer,
+  TokenizerChoice,
 } from "../../core/src/index.ts";
 
 /**
@@ -81,6 +90,9 @@ import type {
  * - clock: injectable ISO time source (tests use a fixed clock).
  * - policy: TTL, scope, redaction and legal-hold defaults.
  * - cost: prices used by the manifest cost estimate.
+ * - embedding: embedder choice; default "auto" (local ONNX when cached, else hash).
+ * - tokenizer: token counter; default real BPE (gpt-tokenizer).
+ * - modelCacheDir: where local ONNX model files live.
  */
 export type CreateLumindOptions = {
   dbPath: string;
@@ -88,6 +100,28 @@ export type CreateLumindOptions = {
   clock?: () => string;
   policy?: Partial<Policy>;
   cost?: Partial<CostModel>;
+  embedding?: EmbeddingChoice;
+  tokenizer?: TokenizerChoice;
+  modelCacheDir?: string;
+};
+
+export type EmbeddingInfo = { modelId: string; dimensions: number; provider: string };
+
+export type EmbeddingStatus = EmbeddingInfo & {
+  /** Embeddings stored for the current model id. */
+  current: number;
+  /** Embeddings stored for other (older) model ids. */
+  stale: number;
+  /** Non-forgotten memories without a current-model embedding. */
+  missing: number;
+  models: { modelId: string; count: number }[];
+};
+
+export type ReembedReport = EmbeddingInfo & {
+  total: number;
+  embedded: number;
+  skipped: number;
+  fromModels: string[];
 };
 
 type MemoryRow = {
@@ -152,14 +186,21 @@ function emptyScores(): MemoryScores {
 // Conditional hybrid retrieval (FINDINGS E2: RRF only helps when both paths
 // are strong; a weak dense path drags fusion below BM25 alone). "auto" uses RRF
 // only when BM25 has a match and the dense top score clears a floor.
-function rankMemories(query: string, memories: Memory[], hybrid: "auto" | "always" | "never"): RankingResult {
+// With an embedding provider, query/memory vectors are passed in; without one
+// the legacy hashed n-gram stand-in keeps the function usable on its own.
+function rankMemories(
+  query: string,
+  memories: Memory[],
+  hybrid: "auto" | "always" | "never",
+  vectors?: { query: Float64Array; byMemory: Map<string, Float64Array> },
+): RankingResult {
   if (memories.length === 0) {
     return { ordered: [], method: "bm25", pathScores: { bm25: 0, vector: 0 } };
   }
   const docs = memories.map((m) => m.content);
   const bm = bm25Scores(query, docs);
-  const qv = embed(query);
-  const vec = memories.map((m) => cosine(qv, embed(m.content)));
+  const qv = vectors?.query ?? embed(query);
+  const vec = memories.map((m) => cosine(qv, vectors?.byMemory.get(m.id) ?? embed(m.content)));
   const indices = memories.map((_, i) => i);
   const bm25Order = [...indices].sort((a, b) => (bm[b] as number) - (bm[a] as number) || a - b);
   const vectorOrder = [...indices].sort((a, b) => (vec[b] as number) - (vec[a] as number) || a - b);
@@ -229,6 +270,8 @@ export class LumindClient {
   private clock: () => string;
   private policy: Policy;
   private cost: CostModel;
+  private embedding: EmbeddingProvider;
+  private tokenizer: Tokenizer;
   private packCounter = 0;
 
   constructor(options: CreateLumindOptions) {
@@ -243,6 +286,13 @@ export class LumindClient {
     this.clock = options.clock ?? (() => new Date().toISOString());
     this.policy = memoryPolicy(options.policy);
     this.cost = { ...DEFAULT_COST_MODEL, ...(options.cost ?? {}) };
+
+    const envEmbedding = process.env.LUMIND_EMBEDDING as EmbeddingChoice | undefined;
+    this.embedding = resolveEmbeddingProvider(options.embedding ?? envEmbedding ?? "auto", {
+      cacheDir: options.modelCacheDir,
+    });
+    const envTokenizer = process.env.LUMIND_TOKENIZER as TokenizerChoice | undefined;
+    this.tokenizer = resolveTokenizer(options.tokenizer ?? envTokenizer ?? undefined);
   }
 
   private now(): string {
@@ -370,6 +420,153 @@ export class LumindClient {
     for (const id of ids) stmt.run(at, id);
   }
 
+  // ------------------------------------------------------------ embeddings
+
+  /** The embedder in use, including whether it is the labelled fallback. */
+  embeddingInfo(): EmbeddingInfo {
+    return { modelId: this.embedding.modelId, dimensions: this.embedding.dimensions, provider: this.embedding.kind };
+  }
+
+  /** The token counter in use (exact BPE by default). */
+  tokenizerInfo(): { id: string; exact: boolean } {
+    return { id: this.tokenizer.id, exact: this.tokenizer.exact };
+  }
+
+  /** Counts of stored embeddings per model id, so a model change is visible. */
+  embeddingStatus(): EmbeddingStatus {
+    const rows = this.db
+      .prepare("SELECT model_id, COUNT(*) AS n FROM memory_embeddings GROUP BY model_id ORDER BY model_id")
+      .all() as { model_id: string; n: number | bigint }[];
+    const models = rows.map((r) => ({ modelId: r.model_id, count: Number(r.n) }));
+    const current = models.find((m) => m.modelId === this.embedding.modelId)?.count ?? 0;
+    const stale = models.filter((m) => m.modelId !== this.embedding.modelId).reduce((sum, m) => sum + m.count, 0);
+    const total = countBy(this.db, "SELECT COUNT(*) AS n FROM memories WHERE status != 'forgotten'");
+    return { ...this.embeddingInfo(), current, stale, missing: Math.max(0, total - current), models };
+  }
+
+  private encodeVector(vector: Float64Array): Uint8Array {
+    return new Uint8Array(vector.buffer, vector.byteOffset, vector.byteLength);
+  }
+
+  private decodeVector(blob: Uint8Array, dims: number): Float64Array {
+    // Copy: SQLite blobs are not guaranteed to be 8-byte aligned.
+    const copy = new Uint8Array(blob);
+    const length = Math.min(dims, Math.floor(copy.byteLength / 8));
+    return new Float64Array(copy.buffer, 0, length);
+  }
+
+  private storeEmbedding(memoryIdValue: string, vector: Float64Array, at: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO memory_embeddings (memory_id, model_id, dimensions, vector, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(memory_id, model_id) DO UPDATE SET
+           dimensions = excluded.dimensions, vector = excluded.vector, created_at = excluded.created_at`,
+      )
+      .run(memoryIdValue, this.embedding.modelId, vector.length, this.encodeVector(vector), at);
+  }
+
+  private loadEmbeddings(memoryIds: readonly string[]): Map<string, Float64Array> {
+    const out = new Map<string, Float64Array>();
+    const stmt = this.db.prepare("SELECT vector, dimensions FROM memory_embeddings WHERE memory_id = ? AND model_id = ?");
+    for (const id of memoryIds) {
+      const row = stmt.get(id, this.embedding.modelId) as { vector: Uint8Array; dimensions: number } | undefined;
+      if (row) out.set(id, this.decodeVector(row.vector, row.dimensions));
+    }
+    return out;
+  }
+
+  private async embedTexts(texts: string[]): Promise<Float64Array[]> {
+    const vectors = await this.embedding.embed(texts);
+    return vectors.map(toVector);
+  }
+
+  // Projection maintenance: every memory gets a vector for the current model,
+  // computed lazily in one batch and cached in memory_embeddings. Old-model rows
+  // are left alone; reembed() is the explicit migration path.
+  private async ensureVectors(memories: readonly Memory[]): Promise<Map<string, Float64Array>> {
+    const cached = this.loadEmbeddings(memories.map((m) => m.id));
+    const missing = memories.filter((m) => !cached.has(m.id));
+    if (missing.length > 0) {
+      const vectors = await this.embedTexts(missing.map((m) => m.content));
+      const at = this.now();
+      missing.forEach((m, i) => {
+        const vector = vectors[i] as Float64Array;
+        cached.set(m.id, vector);
+        this.storeEmbedding(m.id, vector, at);
+      });
+    }
+    return cached;
+  }
+
+  private async queryVector(query: string): Promise<Float64Array> {
+    const [vector] = await this.embedTexts([query]);
+    return vector as Float64Array;
+  }
+
+  /**
+   * Recompute embeddings for the current model. Run this after switching
+   * embedding models: old vectors are ignored because they are stored under
+   * their model id, and this fills in (or overwrites) the current model's rows.
+   * One aggregate event is written to the ledger, never one per memory.
+   */
+  async reembed(opts: { force?: boolean; batchSize?: number; pruneStale?: boolean } = {}): Promise<ReembedReport> {
+    const rows = this.db
+      .prepare("SELECT id, content FROM memories WHERE status != 'forgotten' ORDER BY created_at, id")
+      .all() as { id: string; content: string }[];
+    const stored = this.db.prepare("SELECT memory_id, model_id FROM memory_embeddings").all() as {
+      memory_id: string;
+      model_id: string;
+    }[];
+    const current = new Set<string>();
+    const fromModels = new Set<string>();
+    for (const row of stored) {
+      if (row.model_id === this.embedding.modelId) current.add(row.memory_id);
+      else fromModels.add(row.model_id);
+    }
+    const todo = rows.filter((r) => opts.force || !current.has(r.id));
+    const at = this.now();
+    const batchSize = Math.max(1, Math.min(256, Math.floor(opts.batchSize ?? 32)));
+    let embedded = 0;
+    for (let start = 0; start < todo.length; start += batchSize) {
+      const batch = todo.slice(start, start + batchSize);
+      const vectors = await this.embedTexts(batch.map((r) => r.content));
+      batch.forEach((row, i) => {
+        this.storeEmbedding(row.id, vectors[i] as Float64Array, at);
+        embedded += 1;
+      });
+    }
+    if (opts.pruneStale && fromModels.size > 0) {
+      const del = this.db.prepare("DELETE FROM memory_embeddings WHERE model_id = ?");
+      for (const model of fromModels) del.run(model);
+    }
+    if (embedded > 0 || fromModels.size > 0) {
+      this.append(
+        "embedding",
+        this.embedding.modelId,
+        "embedding.reembedded",
+        {
+          modelId: this.embedding.modelId,
+          dimensions: this.embedding.dimensions,
+          provider: this.embedding.kind,
+          total: rows.length,
+          embedded,
+          skipped: rows.length - todo.length,
+          fromModels: [...fromModels],
+          pruned: Boolean(opts.pruneStale),
+        },
+        at,
+      );
+    }
+    return {
+      ...this.embeddingInfo(),
+      total: rows.length,
+      embedded,
+      skipped: rows.length - todo.length,
+      fromModels: [...fromModels],
+    };
+  }
+
   private async adapterWrite(memory: Memory): Promise<void> {
     if (!this.adapter) return;
     try {
@@ -402,7 +599,7 @@ export class LumindClient {
       throw new LumindError("invalid_request", "remember: content must be a non-empty string");
     }
     const scope = input.scope ?? {};
-    const outcome = evaluateWritePolicy(input, this.policy, now);
+    const outcome = evaluateWritePolicy(input, this.policy, now, this.tokenizer);
     if (!outcome.allowed) {
       const deny = outcome.decisions.find((d) => d.decision === "deny");
       const code = deny?.policy === "size" ? "budget_exceeded" : "policy_denied";
@@ -435,15 +632,35 @@ export class LumindClient {
     const contradictions: ContradictionCandidate[] = [];
     let contradictionScore = 0;
 
+    // One embedding batch for the new content and its peers; the same vectors
+    // feed dedupe, the contradiction gate and the stored projection.
+    const peerTexts = peers.map((p) => p.content);
+    const embeddedTexts = [outcome.content, ...peerTexts];
+    const embeddedVectors = await this.embedTexts(embeddedTexts);
+    const vectorByText = new Map<string, Float64Array>();
+    embeddedTexts.forEach((text, i) => {
+      if (!vectorByText.has(text)) vectorByText.set(text, embeddedVectors[i] as Float64Array);
+    });
+    const similarity = (a: string, b: string): number => {
+      const va = vectorByText.get(a);
+      const vb = vectorByText.get(b);
+      return va && vb ? cosine(va, vb) : cosine(embed(a), embed(b));
+    };
+    const embeddingLabel = `${this.embedding.kind}:${this.embedding.modelId}`;
+    const contentVector = vectorByText.get(outcome.content) as Float64Array;
+
     for (const peer of peers) {
       if (opts.dedupe !== "off") {
-        const dup = checkDuplicateCascade(outcome.content, peer.content, false, opts.dedupe ?? "cascade");
+        const dup = checkDuplicateCascade(outcome.content, peer.content, false, opts.dedupe ?? "cascade", {
+          similarity,
+          label: embeddingLabel,
+        });
         if (dup.isDuplicate && (!bestDup || dup.score > bestDup.score)) {
           bestDup = { memory: peer, method: dup.method, score: dup.score, reason: dup.reason };
         }
       }
       if (opts.contradiction !== "off") {
-        const check = checkContradiction(outcome.content, peer.content);
+        const check = checkContradiction(outcome.content, peer.content, undefined, { similarity, label: embeddingLabel });
         if (check.candidate) {
           contradictionScore = Math.max(contradictionScore, check.confidence);
           contradictions.push({
@@ -522,6 +739,7 @@ export class LumindClient {
         scores,
       };
       this.insertVersion(memory, "sdk", "initial write", now);
+      this.storeEmbedding(memory.id, contentVector, now);
       this.recordPolicyDecisions(id, outcome.decisions, now);
 
       const reviewItems: ReviewItem[] = [];
@@ -591,7 +809,7 @@ export class LumindClient {
   // ------------------------------------------------------------------- read
 
   /**
-   * Raw ranked retrieval (BM25 + hash-embedding cosine, conditional RRF).
+   * Raw ranked retrieval (BM25 + embedding cosine, conditional RRF).
    * No packing and no contradiction suppression; use pack() for context.
    * Returned hits count as usage for retention.
    */
@@ -609,7 +827,9 @@ export class LumindClient {
     if (request.kinds && request.kinds.length > 0) {
       memories = memories.filter((m) => request.kinds?.includes(m.kind));
     }
-    const ranking = rankMemories(request.query, memories, "auto");
+    const byMemory = await this.ensureVectors(memories);
+    const query = await this.queryVector(request.query);
+    const ranking = rankMemories(request.query, memories, "auto", { query, byMemory });
     const hits: RecallHit[] = ranking.ordered.slice(0, k).map((r) => ({
       memory: r.memory,
       score: round(r.score, 4),
@@ -640,7 +860,9 @@ export class LumindClient {
 
     const scope = request.scope;
     const active = this.activeMemories(scope);
-    const ranking = rankMemories(request.query, active, request.hybrid ?? "auto");
+    const byMemory = await this.ensureVectors(active);
+    const queryVector = await this.queryVector(request.query);
+    const ranking = rankMemories(request.query, active, request.hybrid ?? "auto", { query: queryVector, byMemory });
     const k = Math.max(1, Math.min(500, Math.floor(request.k ?? 50)));
     const base = ranking.ordered.slice(0, k);
 
@@ -665,6 +887,10 @@ export class LumindClient {
       if (!byId.has(hit.memoryId)) {
         const memory = this.getMemory(hit.memoryId);
         if (memory && memory.status === "active" && scopeMatches(memory.scope, scope)) {
+          if (!byMemory.has(memory.id)) {
+            const [vector] = await this.embedTexts([memory.content]);
+            byMemory.set(memory.id, vector as Float64Array);
+          }
           byId.set(hit.memoryId, {
             memory,
             score: round(hit.score, 4),
@@ -710,6 +936,9 @@ export class LumindClient {
       adapter: { enabled: Boolean(this.adapter), hits: adapterHits.length },
       suppressContradictions: request.suppressContradictions ?? true,
       dedupeAtPack: true,
+      tokenizer: this.tokenizer,
+      vectors: byMemory,
+      embedding: this.embeddingInfo(),
     });
 
     this.db
@@ -889,6 +1118,7 @@ export class LumindClient {
              source_json = NULL, expired_at = ?, invalid_at = ? WHERE id = ?`,
           )
           .run(now, now, id);
+        this.db.prepare("DELETE FROM memory_embeddings WHERE memory_id = ?").run(id);
         this.append("memory", id, "memory.forgotten", { reason: opts.reason, mode: "hard" }, now);
       } else {
         this.db
@@ -945,6 +1175,8 @@ export class LumindClient {
       this.db
         .prepare("UPDATE memories SET content = ?, content_hash = ?, version = version + 1, sensitivity = 'normal' WHERE id = ?")
         .run(redacted.text, newHash, target.id);
+      // The old vector no longer matches the content; the next read re-embeds.
+      this.db.prepare("DELETE FROM memory_embeddings WHERE memory_id = ?").run(target.id);
       const updated = this.getMemoryOrThrow(target.id);
       this.insertVersion(updated, "review", `redacted ${redacted.matches.length} PII span(s)`, now);
       this.append("memory", target.id, "memory.redacted", { spans: redacted.matches.map((m) => m.type), reason }, now);
@@ -993,6 +1225,7 @@ export class LumindClient {
       now,
       policy: opts.policy ?? "utility",
       halfLifeDays: opts.halfLifeDays,
+      tokenizer: this.tokenizer,
     });
   }
 
