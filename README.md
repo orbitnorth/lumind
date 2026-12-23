@@ -31,9 +31,6 @@ pnpm example:support  # a support agent end to end
 
 ## Install
 
-Not on npm yet - run it from source today (`pnpm install`, then `pnpm test` / `pnpm inspector`).
-Once published, the whole SDK is one package:
-
 ```bash
 pnpm add lumind
 ```
@@ -43,9 +40,12 @@ import { createLumind } from "lumind";
 import { createSqliteAdapter } from "lumind/adapters/sqlite";
 ```
 
+Published on npm as [`lumind`](https://www.npmjs.com/package/lumind) (0.1.0). You can still run it
+from source: `pnpm install`, then `pnpm test` / `pnpm inspector`.
+
 | Package | Status | What it is |
 | ------- | ------ | ---------- |
-| `lumind` | publish-ready, not on npm yet | Public package: SDK + core + adapters + the `lumind-mcp` bin |
+| `lumind` | published on npm | Public package: SDK + core + adapters + the `lumind-mcp` bin |
 | `@lumind/core` | workspace-internal | Ledger, policy, scorers, packer, manifest, embeddings, tokenizer |
 | `@lumind/adapters` | workspace-internal | Adapter contract, in-memory and SQLite adapters |
 | `@lumind/mcp` | workspace-internal | MCP server source; shipped inside `lumind` as `lumind-mcp` |
@@ -77,8 +77,8 @@ import { createSqliteAdapter } from "lumind/adapters/sqlite";
 ## Evidence
 
 Every design choice traces to an experiment. All experiment data is synthetic; E5 accuracy is
-simulated from a disclosed model and E6 is an explicit cost model. Full detail in
-[FINDINGS.md](FINDINGS.md), raw numbers in [`results/`](results).
+simulated from a disclosed model and E6 is an explicit cost model. Raw numbers are in
+[`results/`](results).
 
 | Experiment | Measured | Decision it drove |
 | ---------- | -------- | ----------------- |
@@ -92,9 +92,7 @@ simulated from a disclosed model and E6 is an explicit cost model. Full detail i
 ## Docs and links
 
 - [docs/overview.html](docs/overview.html) - self-contained visual overview (open it in a browser)
-- [ARCHITECTURE.md](ARCHITECTURE.md) - the agreed system shape
-- [GAPS-PLAN.md](GAPS-PLAN.md) - what is missing and what comes next
-- [MONOREPO.md](MONOREPO.md) - layout and dependency direction
+- npm: https://www.npmjs.com/package/lumind
 - Inspector: `pnpm inspector` -> http://localhost:3001
 - MCP server: [packages/mcp](packages/mcp)
 
@@ -123,7 +121,7 @@ retain: utility = recency + quality-gated frequency + importance ──► simul
 ## Use the SDK
 
 ```ts
-import { createLumind } from "./packages/sdk/src/index.ts";
+import { createLumind } from "lumind"; // from source: "./packages/sdk/src/index.ts"
 
 const lm = createLumind({ dbPath: "./memory.db" });
 
@@ -161,8 +159,6 @@ override the defaults, and `LUMIND_MODEL_CACHE` moves the cache.
 | `examples/` | Three runnable agents using the SDK end-to-end |
 | `tests/` | `node:test` coverage of the write path, dedupe, contradiction, packer, manifest, forget, retention, adapters, router and the web APIs |
 | `experiments/`, `results/` | The six earlier experiments and their raw JSON (unchanged) |
-| `MONOREPO.md` | The agreed monorepo layout, dependency direction and migration notes |
-| `FINDINGS.md`, `SAAS-PLAN.md`, `SDK-PLAN.md`, `ARCHITECTURE.md` | Research findings and the product/SDK/architecture plans |
 
 ## Examples: what each one demonstrates
 
@@ -259,7 +255,8 @@ active in the ledger.
 Minimal MCP (JSON-RPC 2.0 over stdio), no MCP SDK required:
 
 ```bash
-LUMIND_DB_PATH=./memory.db node packages/mcp/src/server.ts
+npx lumind-mcp --db ./memory.db     # from the npm package
+LUMIND_DB_PATH=./memory.db node packages/mcp/src/server.ts   # from source
 ```
 
 Client configuration:
@@ -380,7 +377,7 @@ is cached.
   provider is a thin OpenAI-compatible client, not a tested vendor integration.
 - Contradiction rules over-flag: the research example produces several identical "update" reviews
   for distinct papers, and a negation-polarity mismatch can suppress an unrelated memory in the
-  pack. FINDINGS.md E4 measured 0.778 detection at 0.500 false positives for surface rules. Treat
+  pack. E4 measured 0.778 detection at 0.500 false positives for surface rules. Treat
   the queue as triage, not truth.
 - Token counts are exact for the default o200k tokenizer. A different downstream model has a
   different tokenizer, so the manifest records which one counted; the estimate fallback is
@@ -408,7 +405,6 @@ is cached.
 | ---- | ---------- |
 | `experiments/` | Six dependency-light TypeScript experiments testing the memory research findings |
 | `results/` | Per-experiment JSON with numbers, edge cases and a one-line verdict |
-| `FINDINGS.md` | What the experiments confirmed, contradicted or could not test |
 
 ```bash
 node experiments/run-all.ts     # all six
