@@ -52,3 +52,6 @@ desktop.ini
 # test artifacts
 test-results/
 playwright-report/
+
+# packed tarballs
+*.tgz

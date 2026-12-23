@@ -1,5 +1,5 @@
 {
-  "name": "lumind",
+  "name": "lumind-workspace",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -16,6 +16,7 @@
     "exp:packing": "node experiments/e5-context-packing.ts",
     "exp:cost": "node experiments/e6-cost-breakeven.ts",
     "test": "node --env-file=tests/test.env --test \"tests/**/*.test.ts\"",
+    "build": "pnpm --filter ./packages/sdk build",
     "example:support": "node examples/support-agent/index.ts",
     "example:coding": "node examples/coding-agent/index.ts",
     "example:research": "node examples/research-agent/index.ts",
@@ -25,7 +26,7 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@types/node": "^20",
+    "@types/node": "^24.19.5",
     "typescript": "^5"
   },
   "packageManager": "pnpm@12.23.0",
