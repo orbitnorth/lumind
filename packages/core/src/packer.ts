@@ -8,6 +8,12 @@
 //
 // Every decision is recorded: included items carry a reason, excluded items
 // carry a reason category and a human-readable detail.
+//
+// Token accounting uses the injected tokenizer (real BPE by default). The
+// budget is enforced on the exact count of the compiled context: a tentative
+// item is only accepted when the whole context, tokenized as it will be
+// emitted, still fits. After placement the context is recounted and trimmed if
+// reordering changed the count.
 
 import type {
   CostModel,
@@ -19,7 +25,9 @@ import type {
   Placement,
   SectionQuota,
 } from "./types.ts";
-import { cosine, embed, round, tokenEstimate } from "./text.ts";
+import { round } from "./text.ts";
+import { defaultTokenizer, type Tokenizer } from "./tokenizer.ts";
+import { HASH_EMBEDDING_DIMS, HASH_EMBEDDING_MODEL_ID, hashEmbed } from "./embeddings.ts";
 import { computeCost } from "./manifest.ts";
 
 export type PackCandidate = {
@@ -46,6 +54,12 @@ export type PackInput = {
   adapter: { enabled: boolean; hits: number };
   suppressContradictions: boolean;
   dedupeAtPack: boolean;
+  /** Token counter for every budget/manifest number. Defaults to real BPE. */
+  tokenizer?: Tokenizer;
+  /** Precomputed content vectors by memory id (from the SDK's embedding provider). */
+  vectors?: Map<string, Float64Array>;
+  /** Embedding provenance recorded in the manifest. */
+  embedding?: Manifest["embedding"];
 };
 
 type Selected = {
@@ -73,22 +87,34 @@ function normalizeSections(sections: SectionQuota[]): SectionQuota[] {
   return sections.map((s) => ({ ...s, share: Math.max(0, s.share) / total }));
 }
 
-function itemTokens(memory: Memory, section: string): number {
-  return tokenEstimate(`[${section}] ${memory.content}`);
+function lineOf(memory: Memory, section: string): string {
+  return `[${section}] ${memory.content}`;
 }
 
 function preview(text: string, n = 72): string {
   return text.length <= n ? text : `${text.slice(0, n - 1)}…`;
 }
 
+function dot(a: Float64Array, b: Float64Array): number {
+  let d = 0;
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) d += (a[i] as number) * (b[i] as number);
+  return d;
+}
+
 export function packContext(input: PackInput): PackedContext {
   const budget = Math.max(1, Math.floor(input.budgetTokens));
+  const tokenizer = input.tokenizer ?? defaultTokenizer();
   const sections = normalizeSections(input.sections);
   const excluded = new Map<string, ExcludedItem>();
   const seen = new Set<string>();
   const selected: Selected[] = [];
   const selectedVectors: Float64Array[] = [];
+  const lines: string[] = []; // selection order, exactly what the budget is checked against
   let used = 0;
+
+  const vectorFor = (memory: Memory): Float64Array =>
+    input.vectors?.get(memory.id) ?? hashEmbed(memory.content, HASH_EMBEDDING_DIMS);
 
   const sectionUsed = new Map<string, number>();
   for (const s of sections) sectionUsed.set(s.name, 0);
@@ -124,47 +150,44 @@ export function packContext(input: PackInput): PackedContext {
     return candidatesSorted.map((c) => c.memory);
   };
 
-  const trySelect = (memory: Memory, section: string, capLeft: number | null, reason: string): boolean => {
-    if (seen.has(memory.id)) return false;
+  // Returns the tokens added, or 0 when the item was not selected.
+  const trySelect = (memory: Memory, section: string, capLeft: number | null, reason: string): number => {
+    if (seen.has(memory.id)) return 0;
     if (!section.startsWith("pinned") && input.suppressContradictions) {
       const sup = input.suppressed.get(memory.id);
       if (sup) {
         exclude(memory.id, "contradiction", `suppressed by newer ${sup.byId}: ${sup.reason}`);
-        return false;
+        return 0;
       }
+    }
+    const line = lineOf(memory, section);
+    const tokens = tokenizer.count(line);
+    if (capLeft !== null && tokens > capLeft) {
+      exclude(memory.id, "budget", `${section} cap ${capLeft} would be exceeded (${tokens} tok)`);
+      return 0;
+    }
+    // Exact check: tokenize the context as it would be emitted.
+    const nextUsed = tokenizer.count([...lines, line].join("\n"));
+    if (nextUsed > budget) {
+      exclude(memory.id, "budget", `total budget ${budget} would be exceeded (${nextUsed} tok)`);
+      return 0;
     }
     if (input.dedupeAtPack && !section.startsWith("pinned")) {
-      const v = embed(memory.content);
-      const dup = selectedVectors.findIndex((s) => cosine(v, s) >= PACK_DUPLICATE_THRESHOLD);
+      const vector = vectorFor(memory);
+      const dup = selectedVectors.findIndex((s) => dot(vector, s) >= PACK_DUPLICATE_THRESHOLD);
       if (dup >= 0) {
-        exclude(memory.id, "duplicate", `hash-embedding cosine >= ${PACK_DUPLICATE_THRESHOLD} with ${selected[dup]?.memory.id}`);
-        return false;
+        exclude(memory.id, "duplicate", `embedding cosine >= ${PACK_DUPLICATE_THRESHOLD} with ${selected[dup]?.memory.id}`);
+        return 0;
       }
-      const tokens = itemTokens(memory, section);
-      if ((capLeft !== null && tokens > capLeft) || used + tokens > budget) {
-        exclude(memory.id, "budget", `${section} cap ${capLeft ?? budget} or total budget ${budget} would be exceeded (${tokens} tok)`);
-        return false;
-      }
-      selected.push({ memory, section, score: scoreOf(memory.id), rank: rankOf(memory.id), tokens, reason });
-      selectedVectors.push(v);
-      seen.add(memory.id);
-      excluded.delete(memory.id);
-      used += tokens;
-      sectionUsed.set(section, (sectionUsed.get(section) ?? 0) + tokens);
-      return true;
-    }
-
-    const tokens = itemTokens(memory, section);
-    if ((capLeft !== null && tokens > capLeft) || used + tokens > budget) {
-      exclude(memory.id, "budget", `${section} cap ${capLeft ?? budget} or total budget ${budget} would be exceeded (${tokens} tok)`);
-      return false;
+      selectedVectors.push(vector);
     }
     selected.push({ memory, section, score: section.startsWith("pinned") ? 1 : scoreOf(memory.id), rank: rankOf(memory.id), tokens, reason });
+    lines.push(line);
     seen.add(memory.id);
     excluded.delete(memory.id);
-    used += tokens;
+    used = nextUsed;
     sectionUsed.set(section, (sectionUsed.get(section) ?? 0) + tokens);
-    return true;
+    return tokens;
   };
 
   // 1. Quota-first: each section gets its share before anything is filled.
@@ -174,13 +197,12 @@ export function packContext(input: PackInput): PackedContext {
     const list = listFor(section);
     for (const memory of list) {
       if (capLeft <= 0) break;
-      const before = seen.has(memory.id) ? 0 : itemTokens(memory, section.name);
       const reason = section.filter?.pinned
         ? "pinned by metadata.pin"
         : section.name === "recent"
           ? `recent: created ${memory.createdAt}`
           : `relevant: rank ${rankOf(memory.id)} score ${round(scoreOf(memory.id), 3)} (bm25 ${round(candidateById.get(memory.id)?.bm25 ?? 0, 2)}, vector ${round(candidateById.get(memory.id)?.vector ?? 0, 3)})`;
-      if (trySelect(memory, section.name, capLeft, reason)) capLeft -= before;
+      capLeft -= trySelect(memory, section.name, capLeft, reason);
     }
   }
 
@@ -200,12 +222,29 @@ export function packContext(input: PackInput): PackedContext {
     }
   }
 
-  // 4. Placement.
-  const arranged = arrange(selected, input.placement);
-  const context = arranged.map((s) => `[${s.section}] ${s.memory.content}`).join("\n");
-  const tokens = tokenEstimate(context);
+  // 4. Placement, then an exact recount. BPE is order-sensitive, so a
+  //    rearrangement can change the count; trim the weakest items until the
+  //    emitted context fits the budget.
+  let arranged = arrange(selected, input.placement);
+  const render = (items: Selected[]): string => items.map((s) => lineOf(s.memory, s.section)).join("\n");
+  let context = render(arranged);
+  let tokens = tokenizer.count(context);
+  while (tokens > budget && arranged.length > 0) {
+    let worst = 0;
+    for (let i = 1; i < arranged.length; i++) {
+      const a = arranged[i] as Selected;
+      const b = arranged[worst] as Selected;
+      if (a.score < b.score || (a.score === b.score && a.rank > b.rank)) worst = i;
+    }
+    const [dropped] = arranged.splice(worst, 1);
+    if (dropped) {
+      exclude(dropped.memory.id, "budget", `dropped after placement to keep the exact budget (${tokens} > ${budget} tok)`);
+    }
+    context = render(arranged);
+    tokens = tokenizer.count(context);
+  }
 
-  const prefixTokens = selected
+  const prefixTokens = arranged
     .filter((s) => s.section === "pinned")
     .reduce((sum, s) => sum + s.tokens, 0);
   const { cache, cost } = computeCost(tokens, prefixTokens, input.costModel, input.outputTokens);
@@ -234,6 +273,8 @@ export function packContext(input: PackInput): PackedContext {
     query: input.query,
     budget,
     used: tokens,
+    tokenizer: { id: tokenizer.id, exact: tokenizer.exact },
+    embedding: input.embedding ?? { modelId: HASH_EMBEDDING_MODEL_ID, dimensions: HASH_EMBEDDING_DIMS, provider: "hash" },
     sections: manifestSections,
     retrieval: input.retrieval,
     items,

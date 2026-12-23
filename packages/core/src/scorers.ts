@@ -43,18 +43,20 @@ export function embeddingSimilarity(a: string, b: string): number {
 export function checkNearDuplicate(
   a: string,
   b: string,
-  opts: { minhashThreshold?: number; embeddingThreshold?: number } = {},
+  opts: { minhashThreshold?: number; embeddingThreshold?: number; similarity?: (a: string, b: string) => number; label?: string } = {},
 ): DuplicateCheck {
   const mhThreshold = opts.minhashThreshold ?? DEDUPE_DEFAULTS.minhashThreshold;
   const emThreshold = opts.embeddingThreshold ?? DEDUPE_DEFAULTS.embeddingThreshold;
+  const similarity = opts.similarity ?? embeddingSimilarity;
+  const label = opts.label ?? "hash-embedding";
 
   const mh = minhashSimilarity(a, b);
   if (mh >= mhThreshold) {
     return { isDuplicate: true, method: "minhash", score: mh, reason: `MinHash Jaccard ${mh.toFixed(2)} >= ${mhThreshold}` };
   }
-  const em = embeddingSimilarity(a, b);
+  const em = similarity(a, b);
   if (em >= emThreshold) {
-    return { isDuplicate: true, method: "embedding", score: em, reason: `hash-embedding cosine ${em.toFixed(3)} >= ${emThreshold}` };
+    return { isDuplicate: true, method: "embedding", score: em, reason: `${label} cosine ${em.toFixed(3)} >= ${emThreshold}` };
   }
   return { isDuplicate: false, method: "none", score: Math.max(mh, em), reason: `no duplicate at MinHash ${mh.toFixed(2)} / cosine ${em.toFixed(3)}` };
 }
@@ -64,6 +66,7 @@ export function checkDuplicateCascade(
   b: string,
   exactHashEqual: boolean,
   method: "exact" | "minhash" | "embedding" | "cascade" | "off" = "cascade",
+  opts: { similarity?: (a: string, b: string) => number; label?: string } = {},
 ): DuplicateCheck {
   if (method === "off") return { isDuplicate: false, method: "none", score: 0, reason: "dedupe disabled" };
   if (exactHashEqual) return checkExactDuplicate("same", "same");
@@ -73,10 +76,10 @@ export function checkDuplicateCascade(
     return { isDuplicate: mh >= DEDUPE_DEFAULTS.minhashThreshold, method: "minhash", score: mh, reason: `MinHash Jaccard ${mh.toFixed(2)}` };
   }
   if (method === "embedding") {
-    const em = embeddingSimilarity(a, b);
-    return { isDuplicate: em >= DEDUPE_DEFAULTS.embeddingThreshold, method: "embedding", score: em, reason: `hash-embedding cosine ${em.toFixed(3)}` };
+    const em = (opts.similarity ?? embeddingSimilarity)(a, b);
+    return { isDuplicate: em >= DEDUPE_DEFAULTS.embeddingThreshold, method: "embedding", score: em, reason: `${opts.label ?? "hash-embedding"} cosine ${em.toFixed(3)}` };
   }
-  return checkNearDuplicate(a, b);
+  return checkNearDuplicate(a, b, opts);
 }
 
 // --- PII scan -------------------------------------------------------------

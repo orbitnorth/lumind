@@ -71,10 +71,17 @@ function nonNumericOverlap(a: string, b: string): number {
 
 // Embedding gate: FINDINGS E4 measured rules+embedding-gate at 0.722 detection
 // with 0.389 false positives, versus 0.778/0.500 for surface rules alone.
-// The gate is the hash-embedding stand-in, not a neural model.
+// The default gate similarity is the hash-embedding stand-in; the SDK passes
+// its configured embedding provider so the gate uses the same vectors as
+// retrieval. The rules around it are unchanged heuristics, not a model.
 export const CONTRADICTION_GATE = 0.5;
 
-export function checkContradiction(a: string, b: string, gate = CONTRADICTION_GATE): ContradictionCheck {
+export function checkContradiction(
+  a: string,
+  b: string,
+  gate = CONTRADICTION_GATE,
+  opts: { similarity?: (a: string, b: string) => number; label?: string } = {},
+): ContradictionCheck {
   const shared = contentWords(a).filter((w) => contentWords(b).includes(w));
   const sharedTerms = [...new Set(shared)];
   const overlap = templateOverlap(a, b, sharedTerms);
@@ -94,14 +101,14 @@ export function checkContradiction(a: string, b: string, gate = CONTRADICTION_GA
     return { ...base, candidate: false, kind: "none", confidence: 0, reason: "too few shared content terms" };
   }
 
-  const similarity = cosine(embed(a), embed(b));
+  const similarity = (opts.similarity ?? ((x, y) => cosine(embed(x), embed(y))))(a, b);
   if (similarity < gate) {
     return {
       ...base,
       candidate: false,
       kind: "none",
       confidence: 0,
-      reason: `embedding gate ${similarity.toFixed(2)} < ${gate} (hash-embedding stand-in)`,
+      reason: `embedding gate ${similarity.toFixed(2)} < ${gate} (${opts.label ?? "hash-embedding stand-in"})`,
     };
   }
 

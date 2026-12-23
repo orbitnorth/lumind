@@ -61,13 +61,15 @@ export function usd(n: number): string {
 export function formatManifest(m: Manifest): string[] {
   const lines: string[] = [];
   lines.push(`manifest ${m.requestId}  budget=${m.budget}  used=${m.used}  manifestVersion=${m.manifestVersion}`);
+  lines.push(`  tokens ${m.tokenizer.exact ? "exact" : "estimated"} by ${m.tokenizer.id}`);
+  lines.push(`  embedding ${m.embedding.provider}:${m.embedding.modelId} (${m.embedding.dimensions}d)`);
   for (const s of m.sections) lines.push(`  section ${s.name.padEnd(9)} budget=${String(s.budget).padStart(4)} used=${String(s.used).padStart(4)}`);
   lines.push(`  retrieval ${m.retrieval.method} (bm25 top ${m.retrieval.pathScores.bm25.toFixed(3)}, vector top ${m.retrieval.pathScores.vector.toFixed(3)}; requested ${m.retrieval.hybridRequested})`);
   lines.push(`  cache prefix-hit=${m.cache.prefixHitTokens} tok @${(m.cache.cacheHitRate * 100).toFixed(0)}% saves ${usd(m.cache.estimatedSavingsUsd)}`);
   lines.push(`  cost ${usd(m.cost.totalUsd)} = input ${usd(m.cost.inputUsd)} + cached ${usd(m.cost.cachedInputUsd)} + output ${usd(m.cost.outputUsd)}`);
   lines.push(`  adapter ${m.adapter.enabled ? `enabled (${m.adapter.hits} hits)` : "disabled (ledger retrieval)"}`);
   for (const i of m.items) {
-    lines.push(`  in  ${i.memoryId} [${i.section}] pos=${i.position} score=${i.score.toFixed(3)} ~${i.tokens}tok - ${i.reason}`);
+    lines.push(`  in  ${i.memoryId} [${i.section}] pos=${i.position} score=${i.score.toFixed(3)} ${m.tokenizer.exact ? "" : "~"}${i.tokens}tok - ${i.reason}`);
   }
   for (const e of m.excluded) lines.push(`  out ${e.memoryId} [${e.reason}] - ${e.detail}`);
   return lines;

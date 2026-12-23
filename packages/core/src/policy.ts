@@ -4,7 +4,7 @@
 
 import type { MemoryKind, Policy, PolicyDecision, RememberInput } from "./types.ts";
 import { redactPii, scanPii } from "./scorers.ts";
-import { tokenEstimate } from "./text.ts";
+import { defaultTokenizer, type Tokenizer } from "./tokenizer.ts";
 
 export const DEFAULT_POLICY: Policy = {
   redaction: { pii: "mask" },
@@ -31,6 +31,7 @@ export function evaluateWritePolicy(
   input: RememberInput,
   policy: Policy,
   nowIso: string,
+  tokenizer: Tokenizer = defaultTokenizer(),
 ): PolicyOutcome {
   const decisions: PolicyDecision[] = [];
   let content = input.content;
@@ -71,11 +72,11 @@ export function evaluateWritePolicy(
     decisions.push({ policy: "ttl", decision: "allow", reason: `${kind} expires in ${ttlDays} days` });
   }
 
-  if (policy.maxMemoryTokens !== undefined && tokenEstimate(content) > policy.maxMemoryTokens) {
+  if (policy.maxMemoryTokens !== undefined && tokenizer.count(content) > policy.maxMemoryTokens) {
     decisions.push({
       policy: "size",
       decision: "deny",
-      reason: `content ~${tokenEstimate(content)} tokens exceeds cap ${policy.maxMemoryTokens}`,
+      reason: `content ${tokenizer.count(content)} tokens exceeds cap ${policy.maxMemoryTokens} (${tokenizer.id})`,
     });
     return { allowed: false, content, sensitivity, expiresAt, decisions };
   }

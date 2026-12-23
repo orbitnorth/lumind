@@ -173,6 +173,10 @@ export type Manifest = {
   query: string;
   budget: number;
   used: number;
+  /** Which counter produced every token number in this manifest. */
+  tokenizer: { id: string; exact: boolean };
+  /** Which embedder produced the retrieval vectors, including fallbacks. */
+  embedding: { modelId: string; dimensions: number; provider: string };
   sections: { name: string; budget: number; used: number }[];
   retrieval: {
     method: "bm25" | "vector" | "rrf";

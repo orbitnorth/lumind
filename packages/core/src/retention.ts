@@ -9,7 +9,7 @@
 // Simulate first, apply never automatically.
 
 import type { SimulationReport } from "./types.ts";
-import { tokenEstimate } from "./text.ts";
+import { defaultTokenizer, type Tokenizer } from "./tokenizer.ts";
 
 export type RetentionItem = {
   id: string;
@@ -62,10 +62,11 @@ export function rankByFifo(items: readonly RetentionItem[]): RetentionItem[] {
 
 export function simulateRetention(
   items: readonly RetentionItem[],
-  opts: { capacity: number; now: string; policy?: "utility" | "fifo"; halfLifeDays?: number },
+  opts: { capacity: number; now: string; policy?: "utility" | "fifo"; halfLifeDays?: number; tokenizer?: Tokenizer },
 ): SimulationReport {
   const capacity = Math.max(0, opts.capacity);
   const now = opts.now;
+  const tokenizer = opts.tokenizer ?? defaultTokenizer();
   const policy = opts.policy ?? "utility";
   const ranked = policy === "utility" ? rankByUtility(items, now, { halfLifeDays: opts.halfLifeDays }) : rankByFifo(items);
   const kept = ranked.slice(0, capacity);
@@ -89,7 +90,7 @@ export function simulateRetention(
           ? "older than the capacity cut (FIFO)"
           : "lowest utility among candidates (recency + gated frequency + importance)",
     })),
-    tokensFreed: dropped.reduce((sum, i) => sum + tokenEstimate(i.content), 0),
+    tokensFreed: dropped.reduce((sum, i) => sum + tokenizer.count(i.content), 0),
   };
 }
 
