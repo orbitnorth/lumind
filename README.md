@@ -29,6 +29,28 @@ pnpm inspector        # memory inspector at http://localhost:3001
 pnpm example:support  # a support agent end to end
 ```
 
+## Install
+
+Not on npm yet - run it from source today (`pnpm install`, then `pnpm test` / `pnpm inspector`).
+Once published, the whole SDK is one package:
+
+```bash
+pnpm add lumind
+```
+
+```ts
+import { createLumind } from "lumind";
+import { createSqliteAdapter } from "lumind/adapters/sqlite";
+```
+
+| Package | Status | What it is |
+| ------- | ------ | ---------- |
+| `lumind` | publish-ready, not on npm yet | Public package: SDK + core + adapters + the `lumind-mcp` bin |
+| `@lumind/core` | workspace-internal | Ledger, policy, scorers, packer, manifest, embeddings, tokenizer |
+| `@lumind/adapters` | workspace-internal | Adapter contract, in-memory and SQLite adapters |
+| `@lumind/mcp` | workspace-internal | MCP server source; shipped inside `lumind` as `lumind-mcp` |
+| `@lumind/inspector` | local app | The vanilla memory inspector (`pnpm inspector`) |
+
 ## What you get
 
 | Area | What it does |

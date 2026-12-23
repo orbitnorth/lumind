@@ -34,3 +34,22 @@ ONNX embedder; tests use the labelled hash embedding via `tests/test.env` for de
 Describe what changed and why, link the issue if there is one, and paste the test result. PRs
 that change memory semantics (what is stored, when it is suppressed or deleted) need a short note
 in the PR body explaining the user-visible effect.
+
+## Releasing
+
+The public package is `lumind` in `packages/sdk`: one package with the SDK, core, adapters and the
+`lumind-mcp` bin.
+
+Manual release (needs an npm account that owns the unscoped `lumind` name - no scope/org needed):
+
+```bash
+npm login
+pnpm test
+pnpm build
+pnpm --filter ./packages/sdk publish --access public
+```
+
+Tag-driven release: pushing a `v*` tag runs `.github/workflows/release.yml` (tests, build, then
+`npm publish --provenance --access public` in the `release` environment with `NPM_TOKEN`).
+Bump `packages/sdk/package.json` before tagging.
+
