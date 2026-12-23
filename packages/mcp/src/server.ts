@@ -12,7 +12,11 @@ import { TOOL_DEFS, callTool } from "./tools.ts";
 
 const dbPath = process.env.LUMIND_DB_PATH ?? ":memory:";
 const lm = createLumind({ dbPath });
-process.stderr.write(`lumind-mcp ready (db: ${dbPath})\n`);
+const embedding = lm.embeddingInfo();
+const tokens = lm.tokenizerInfo();
+process.stderr.write(
+  `lumind-mcp ready (db: ${dbPath}; embedding ${embedding.provider}:${embedding.modelId} ${embedding.dimensions}d; tokens ${tokens.exact ? "exact" : "estimate"}:${tokens.id})\n`,
+);
 
 const SERVER_INFO = { name: "lumind-mcp", version: "0.1.0" };
 

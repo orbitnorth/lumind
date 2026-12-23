@@ -12,7 +12,7 @@
 // Run: node examples/support-agent/index.ts
 
 import { createLumind, formatManifest, formatSimulation, type Memory } from "../../packages/sdk/src/index.ts";
-import { bullets, demoDatabase, section } from "../lib/demo.ts";
+import { bullets, demoDatabase, describeRuntime, section } from "../lib/demo.ts";
 
 const demo = demoDatabase("support");
 const dbPath = demo.dbPath;
@@ -25,6 +25,7 @@ function show(label: string, m: Memory): void {
 // ---- Session 1: the customer chats with support ---------------------------
 let lm = createLumind({ dbPath });
 section("session 1: remember customer facts");
+describeRuntime(lm);
 
 const plan = await lm.remember({
   content: "Acme Corp: Enterprise plan.",

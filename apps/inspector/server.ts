@@ -98,8 +98,12 @@ const server = createServer((req, res) => {
 });
 
 server.listen(PORT, () => {
+  const embedding = lumind.embeddingInfo();
+  const tokens = lumind.tokenizerInfo();
   console.log(`Lumind web inspector: http://localhost:${PORT}`);
   console.log(`  db:   ${DB_PATH}`);
+  console.log(`  embed: ${embedding.provider}:${embedding.modelId} (${embedding.dimensions}d)`);
+  console.log(`  tokens: ${tokens.exact ? "exact" : "estimate"} ${tokens.id}`);
   console.log(`  seed: ${seed.seeded ? `wrote ${seed.count} demo memories` : "existing data kept"}`);
 });
 

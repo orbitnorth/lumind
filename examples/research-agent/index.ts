@@ -8,7 +8,7 @@
 // Run: node examples/research-agent/index.ts
 
 import { createLumind, formatManifest } from "../../packages/sdk/src/index.ts";
-import { bullets, demoDatabase, section } from "../lib/demo.ts";
+import { bullets, demoDatabase, describeRuntime, section } from "../lib/demo.ts";
 
 const demo = demoDatabase("research");
 const dbPath = demo.dbPath;
@@ -17,6 +17,7 @@ const lm = createLumind({ dbPath });
 const scope = { agentId: "researcher", namespace: "rag-benchmarks" };
 
 section("store findings with sources");
+describeRuntime(lm);
 const a1 = await lm.remember({
   content: "Paper A (2024): HNSW recall@10 is 0.95 on the 1M-vector benchmark.",
   kind: "semantic",

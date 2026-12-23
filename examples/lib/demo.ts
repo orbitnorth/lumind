@@ -27,3 +27,16 @@ export function section(title: string): void {
 export function bullets(lines: readonly string[]): void {
   for (const line of lines) console.log(`  ${line}`);
 }
+
+// Print the real-vs-fallback configuration this demo is running with, so the
+// output never implies a neural embedder when the hash fallback is in use.
+export function describeRuntime(lm: {
+  embeddingInfo(): { modelId: string; dimensions: number; provider: string };
+  tokenizerInfo(): { id: string; exact: boolean };
+}): void {
+  const embedding = lm.embeddingInfo();
+  const tokens = lm.tokenizerInfo();
+  console.log(
+    `  embedding: ${embedding.provider}:${embedding.modelId} (${embedding.dimensions}d) · tokens: ${tokens.exact ? "exact" : "estimate"} (${tokens.id})`,
+  );
+}

@@ -7,7 +7,7 @@
 // Run: node examples/coding-agent/index.ts
 
 import { createLumind, formatManifest } from "../../packages/sdk/src/index.ts";
-import { bullets, demoDatabase, section } from "../lib/demo.ts";
+import { bullets, demoDatabase, describeRuntime, section } from "../lib/demo.ts";
 
 const demo = demoDatabase("coding");
 const dbPath = demo.dbPath;
@@ -16,6 +16,7 @@ console.log(`coding-agent db: ${dbPath}`);
 // ---- Session 1: debug and distil a procedure ------------------------------
 let lm = createLumind({ dbPath });
 section("session 1: record the failure, the fix, the verification");
+describeRuntime(lm);
 
 const failure = await lm.remember({
   content: "Test auth.spec.ts failed: Cannot find module 'jsonwebtoken'.",
@@ -81,6 +82,9 @@ const packed = await lm.pack({
   budgetTokens: 120,
   placement: "sandwich",
   outputTokens: 300,
+  // This demo is about the procedure, not contradiction triage (the research
+  // example covers suppression), so both active versions stay in the pack.
+  suppressContradictions: false,
 });
 console.log(`  context (${packed.tokens} tokens):`);
 for (const line of packed.context.split("\n")) console.log(`    ${line}`);

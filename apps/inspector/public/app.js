@@ -701,6 +701,10 @@ function renderPack(pack) {
     <div class="manifest-sections">
       ${m.sections.map((s) => `<span class="pill">${esc(s.name)} ${s.used}/${s.budget}</span>`).join("")}
     </div>
+    <p class="mini muted">
+      tokens: ${m.tokenizer.exact ? "exact" : "estimate"} (${esc(m.tokenizer.id)}) ·
+      embedding: ${esc(m.embedding.provider)} (${esc(m.embedding.modelId)}, ${m.embedding.dimensions}d)
+    </p>
     <h4>Included (${m.items.length})</h4>
     <ul class="manifest-list">${included || `<li class="mini muted">none</li>`}</ul>
     <h4>Excluded (${m.excluded.length})</h4>
