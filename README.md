@@ -1,17 +1,80 @@
+<p align="center">
+  <img src=".github/assets/readme-hero.png" alt="Lumind - your agent's memory, with a receipt" width="100%" />
+</p>
+
 # Lumind
 
-The memory control plane for AI agents: **inspectable, budgeted, trustworthy**.
+**Inspectable, budgeted memory for AI agents: ledger, context compiler with manifest, MCP server. Local-first TypeScript.**
 
-This package holds the Lumind MVP plus the research that shaped it. The MVP is a local-first
-TypeScript implementation of the pieces the evidence supports: an append-only ledger, a policy
-engine, duplicate/contradiction scorers, a quota-first context compiler with a manifest,
-utility-based retention with simulation, and a small web inspector for watching it work.
+[![tests](https://img.shields.io/badge/tests-42%20passing-brightgreen)](#tests)
+[![license](https://img.shields.io/badge/license-Apache--2.0-blue)](#license-and-open-core)
+[![node](https://img.shields.io/badge/node-%3E%3D24-informational)](#quickstart)
+[![MCP](https://img.shields.io/badge/MCP-stdio-7c6cf0)](#mcp-server)
 
-The SDK, inspector and tests run on Node 24+ (tested on Node 26) straight from TypeScript, with
-`node:sqlite` from the standard library. `pnpm install` is needed once for the tokenizer and
-embedding dependencies (and the Next.js marketing site). The product itself is local - no network
-calls at runtime, no paid APIs, no cloud; the only network step is the one-time
-`pnpm model:fetch` that caches the embedding model.
+Most agent memory is a black box: it writes junk, contradicts itself, never forgets and leaves no
+audit trail. Lumind is the control plane around the store you already have - an append-only ledger
+with provenance, policy-gated writes, duplicate and contradiction review, and a context compiler
+that packs under a token budget and hands back a manifest for every read.
+
+The ledger is the source of truth. Retrieval, review and retention are projections or decisions on
+top of it; nothing destructive happens without an explicit call.
+
+## Quickstart
+
+```bash
+pnpm install          # once: tokenizer + embedding deps
+pnpm model:fetch      # optional: cache the local MiniLM embedder (~24 MB)
+pnpm test             # 42 tests
+pnpm inspector        # memory inspector at http://localhost:3001
+pnpm example:support  # a support agent end to end
+```
+
+## What you get
+
+| Area | What it does |
+| ---- | ------------ |
+| Ledger | Append-only SQLite events plus rebuildable current-state rows, versions, reviews and retrieval log |
+| Context compiler | Quota-first, placement-aware packer with a manifest on every read: tokens, cost, why each item is in or out |
+| Memory quality | Exact-hash, MinHash and embedding dedupe; contradiction review with read-time suppression; PII masking |
+| Policy | Scopes, TTL, redaction, legal hold and size caps - simulated before applied |
+| Interfaces | TypeScript SDK, MCP server over stdio (5 tools), local web inspector |
+| Runtime | Node 24+, SQLite via `node:sqlite`, local ONNX MiniLM embeddings, exact o200k tokenizer |
+
+## Why Lumind
+
+- **Auditable by default.** Every mutation is a ledger event and no code path updates or deletes
+  one. Inspect any memory's versions, contradiction edges, reviews and retrievals.
+- **Budgeted reads.** The packer fills quota sections first, suppresses facts a newer source
+  contradicted and enforces the budget with the exact tokenizer. The manifest explains every
+  inclusion and exclusion.
+- **Conflicts are reviewed, not guessed.** Dedupe and contradiction checks create review items and
+  edges; they never merge or invalidate automatically.
+- **Retention you can defend.** Utility plus policy, simulated before it is applied - no default
+  decay.
+
+## Evidence
+
+Every design choice traces to an experiment. All experiment data is synthetic; E5 accuracy is
+simulated from a disclosed model and E6 is an explicit cost model. Full detail in
+[FINDINGS.md](FINDINGS.md), raw numbers in [`results/`](results).
+
+| Experiment | Measured | Decision it drove |
+| ---------- | -------- | ----------------- |
+| E1 retention | utility won 9/9 regime x capacity cells; under a poison flood Ebbinghaus was 83.7% junk vs 3.0% for utility | utility + policy retention, no decay |
+| E2 retrieval | BM25 P@5 0.289 vs RRF 0.258 with a weak dense path | hybrid retrieval stays conditional |
+| E3 dedupe | best F1 0.776 (MinHash 0.5); embedding@0.8 precision 0.018 | review-only cascade, never auto-merge |
+| E4 contradiction | surface rules 0.778 detection at 0.500 false positives | review queue, never auto-invalidate |
+| E5 packing | needle inclusion 1.00 vs 0.50 at a 1k budget; middle position 0.511 vs start 0.800 | quota-first packing + placement |
+| E6 cost | break-even turn 2-93 (median 15); 24 -> 109 with caching on one config; savings -563.9% to +97% | prompt-cache-aware cost in the manifest |
+
+## Docs and links
+
+- [docs/overview.html](docs/overview.html) - self-contained visual overview (open it in a browser)
+- [ARCHITECTURE.md](ARCHITECTURE.md) - the agreed system shape
+- [GAPS-PLAN.md](GAPS-PLAN.md) - what is missing and what comes next
+- [MONOREPO.md](MONOREPO.md) - layout and dependency direction
+- Inspector: `pnpm inspector` -> http://localhost:3001
+- MCP server: [packages/mcp](packages/mcp)
 
 ## How it works
 
@@ -35,30 +98,7 @@ read:   ledger rows ──► BM25 + embedding retrieval ──► conditional R
 retain: utility = recency + quality-gated frequency + importance ──► simulate ──► never automatic decay
 ```
 
-The ledger is the source of truth. Retrieval, review and retention are projections or decisions on
-top of it; nothing destructive happens without an explicit call.
-
-## Quickstart
-
-```bash
-# from saas/lumind
-pnpm model:fetch             # once: cache the local MiniLM embedder (~24 MB, then offline)
-pnpm test                    # 42 tests, node:test
-pnpm inspector               # inspector at http://localhost:3001
-pnpm example:support         # or: node examples/support-agent/index.ts
-pnpm example:coding
-pnpm example:research
-
-pnpm install                 # once, for the Next.js marketing site
-pnpm web                     # marketing site at http://localhost:3002
-pnpm web:build               # production build of the site
-```
-
-Embeddings: by default Lumind uses a local ONNX MiniLM model (`Xenova/all-MiniLM-L6-v2`,
-384 dimensions) when its files are cached under `data/models`, and the clearly labelled hashed
-n-gram fallback otherwise. Nothing is downloaded at runtime; `pnpm model:fetch` is the only step
-that uses the network. `LUMIND_EMBEDDING=hash|local|auto` and `LUMIND_TOKENIZER=o200k|estimate`
-override the defaults, and `LUMIND_MODEL_CACHE` moves the cache.
+## Use the SDK
 
 ```ts
 import { createLumind } from "./packages/sdk/src/index.ts";
@@ -79,11 +119,16 @@ await lm.forget(memory.id, { reason: "customer request" });
 lm.close();
 ```
 
+Embeddings: by default Lumind uses a local ONNX MiniLM model (`Xenova/all-MiniLM-L6-v2`,
+384 dimensions) when its files are cached under `data/models`, and the clearly labelled hashed
+n-gram fallback otherwise. Nothing is downloaded at runtime; `pnpm model:fetch` is the only step
+that uses the network. `LUMIND_EMBEDDING=hash|local|auto` and `LUMIND_TOKENIZER=o200k|estimate`
+override the defaults, and `LUMIND_MODEL_CACHE` moves the cache.
+
 ## Layout
 
 | Path | What it is |
 | ---- | ---------- |
-| `apps/web/` | Next.js 16 marketing site plus the docs section (`/docs`): shadcn/ui, Tailwind, App Router (`pnpm web`) |
 | `apps/inspector/` | Local memory inspector: `node:http` JSON API + one static page with hash-routed screens (`pnpm inspector`) |
 | `packages/core/` | Types, SQLite ledger, policy engine, scorers, contradiction check, quota packer, manifest, retention simulation, embedding providers and tokenizer |
 | `packages/sdk/` | `createLumind({ dbPath, adapter?, clock?, policy?, cost?, embedding?, tokenizer? })` with `remember`, `recall`, `pack`, `inspect`, `forget`, `review`, `resolveReview`, `simulateRetention`, `reembed`, `embeddingStatus`, `list`, `ledger` |
@@ -153,11 +198,11 @@ budget and the procedure is included.
     tokens exact by gpt-tokenizer/o200k_base
     embedding local-onnx:Xenova/all-MiniLM-L6-v2 (384d)
     section relevant  budget=  84 used=  77
-    in  mem_29acc2ad6ebc [relevant] pos=5 score=0.954 26tok - relevant: rank 4 score 0.953 (bm25 1.76, vector 0.3)
+    in  mem_29acc2ad6ebc [relevant] pos=5 score=0.954 26tok - relevant: rank 4 score=0.953 (bm25 1.76, vector 0.3)
 
 === apply the procedure and record the outcome ===
   procedure mem_29acc2ad6ebc useCount=2 quality=1
-  retrieval req_a49ba02a3b included=true section=relevant reason=relevant: rank 4 score 0.953 (bm25 1.76, vector 0.3)
+  retrieval req_a49ba02a3b included=true section=relevant reason=relevant: rank 4 score=0.953 (bm25 1.76, vector 0.3)
 ```
 
 ### Research agent - findings, sources, dedupe and contradiction suppression
@@ -212,27 +257,9 @@ Client configuration:
 Tools: `memory_remember`, `memory_recall`, `memory_pack`, `memory_forget`, `memory_inspect`.
 `tests/mcp.test.ts` drives the real server over stdio. The server logs the active embedding and
 tokenizer on stderr; `LUMIND_EMBEDDING`, `LUMIND_TOKENIZER` and `LUMIND_MODEL_CACHE` configure them
-(see the quickstart).
+(see above).
 
-## Marketing site and docs (apps/web)
-
-Next.js 16 marketing site plus the Lumind documentation. The landing page lives in
-`src/app/(marketing)/` with its own layout; the docs live in `src/app/docs/` behind a docs shell
-(`src/components/docs/`, nav in `src/lib/docs-nav.ts`). No auth, no dashboard, no billing.
-
-Docs pages: Overview, Quickstart, SDK reference, Architecture, Adapters & self-hosting, MCP
-server, Inspector, FAQ - at http://localhost:3002/docs
-
-```bash
-pnpm install    # once
-pnpm web        # http://localhost:3002
-pnpm web:build  # production build
-```
-
-The site is light and mem0-inspired, responsive, reduced-motion aware and uses system font stacks (no
-remote fonts). `/docs/overview.html` still serves the monorepo document at `docs/overview.html`.
-
-## Web interface (memory inspector)
+## Web inspector
 
 A local, dependency-free inspector over the same SDK and SQLite ledger. No framework, no build
 step, no auth - it binds localhost and is meant for watching the MVP work. Hash routing keeps it
@@ -242,8 +269,8 @@ one static page with six screens.
 pnpm inspector      # http://localhost:3001
 ```
 
-First run creates `apps/inspector/.data/demo.db` and seeds 12 memories across three scopes. Environment
-knobs: `PORT` (default `3001`), `LUMIND_WEB_DB` (database path).
+First run creates `apps/inspector/.data/demo.db` and seeds 12 memories across three scopes.
+Environment knobs: `PORT` (default `3001`), `LUMIND_WEB_DB` (database path).
 
 ### Page map
 
@@ -274,80 +301,6 @@ still override it for the session.
 | POST | `/api/pack` | Pack `{ query, budgetTokens, scope?, placement?, suppressContradictions? }` |
 | POST | `/api/scenarios/:name` | Run `support`, `coding` or `research` |
 | GET | `/api/ledger?limit=` | Append-only ledger events in order |
-
-### Real smoke test responses
-
-Captured from a live server on Node 26 with PowerShell (`Invoke-WebRequest` / `Invoke-RestMethod`) and
-`curl.exe`. Hash routes are client-side, so every `/#/...` request returns the same shell. The
-scenario log is trimmed to step titles here; the UI renders each step's full detail.
-
-```text
-GET /, /#/overview, /#/agents, /#/run/support, /#/memories, /#/pack, /#/ledger
-                 -> 200 text/html; charset=utf-8     1582 bytes  (hash routes are client-side; same shell)
-GET /styles.css  -> 200 text/css; charset=utf-8     20531 bytes
-GET /app.js      -> 200 text/javascript; charset=utf-8 29595 bytes
-GET /router.js   -> 200 text/javascript; charset=utf-8  1900 bytes
-
-GET /api/agents
-totals: memories=12 openReviews=2 agents=3
-support:  total=4 active=4 flagged=0 reviews=0 scope=orgId=acme;userId=usr_42
-coding:   total=4 active=4 flagged=0 reviews=0 scope=agentId=coder
-research: total=4 active=1 flagged=3 reviews=2 scope=agentId=researcher;namespace=rag-benchmarks
-scopes: agentId=coder (4) | agentId=researcher;namespace=rag-benchmarks (4) | orgId=acme;userId=usr_42 (4)
-
-GET /api/reviews?status=open&limit=6
-count=2
-rev_2 [contradiction] mem_19ab95bc2869 :: update candidate (0.56, heuristic): same topic with different numbers (2026/10/0.88 vs 2024/10/0.95)
-rev_1 [contradiction] mem_6bc7dd434bf6 :: update candidate (0.56, heuristic): same topic with different numbers (2026/10/0.88 vs 2024/10/0.95)
-
-GET /api/memories?scope=userId=usr_42,orgId=acme
-count=4
-mem_c9349109e489 [active] Customer's timezone is Europe/Berlin.
-mem_281069cf8d4a [active] Customer contact email is [redacted:email].
-mem_cb5fe3c9c494 [active] Customer prefers invoices by email.
-mem_101c5e92577a [active] Acme Corp: Enterprise plan.
-
-GET /api/memories/mem_c9349109e489
-validity=active versions=1 edges=0 reviews=0 retrievalCount=0 ledger=1
-
-POST /api/memories
-id=mem_642e99e4ba03 status=active
-
-POST /api/pack  {"query":"HNSW recall@10 benchmark","budgetTokens":1000,"scope":{"agentId":"researcher","namespace":"rag-benchmarks"}}
-tokens=43/1000 method=rrf included=2 excluded=2 cost=0.007629
-  [relevant] Benchmark X follow-up (2026): HNSW recall@10 drops to 0.88 once the leaked queries are removed.
-  [relevant] Paper A: median p95 latency is 120 ms at 1M vectors.
-  excluded: mem_19ab95bc2869 [contradiction] suppressed by newer mem_336c584e4137: update: same topic
-            with different numbers (2026/10/0.88 vs 2024/10/0.95)
-
-POST /api/scenarios/support
-steps=6 packTokens=47
-[info] Recall before replying
-[info] Baseline preference
-[warn] Contradiction flagged (heuristic)
-[ok] Review resolved
-[ok] Forget on request
-[ok] Pack under budget
-
-GET /api/ledger?limit=8
-#1 memory.remembered mem_101c5e92577a
-#2 memory.remembered mem_cb5fe3c9c494
-#3 memory.remembered mem_281069cf8d4a
-#4 memory.remembered mem_c9349109e489
-#5 memory.remembered mem_b36c4525c59b
-#6 memory.remembered mem_0848d21d7260
-#7 memory.remembered mem_b1ae4db2a5ff
-#8 memory.remembered mem_0b3da00d06b9
-
-POST /api/memories/mem_642e99e4ba03/forget  {"reason":"page smoke test","mode":"soft"}
-ok=true status=forgotten
-
-GET /api/nope
-HTTP 404
-{"error":{"code":"not_found","message":"no route GET /api/nope"}}
-```
-
-Ids and timestamps differ per run; the shapes and numbers above are from one real run.
 
 ## What is real vs simulated
 
@@ -391,7 +344,7 @@ suppression, packer budget/quota/placement, manifest token and cost arithmetic, 
 counts, embedding provider dimensions and re-embedding on model change, soft/hard forget and
 legal hold, retention utility vs FIFO and the poison guard, the MCP round trip, the web API
 handlers (list, pack, detail, forget, ledger, `/api/agents`, `/api/reviews`, error mapping,
-scenario), and the hash router (run-route params, normalization, fallback, dispatch regression).
+scenario), the hash router, and the adapter contract.
 
 Tests run with `LUMIND_EMBEDDING=hash` (`tests/test.env`) for determinism and speed; the real
 local ONNX provider is exercised explicitly in `tests/embeddings-tokenizer.test.ts` when its model
@@ -422,7 +375,7 @@ is cached.
 - The web inspector is a local single-user tool: no auth, no multi-tenant isolation beyond scopes,
   no review-resolution buttons outside the scenarios, and its demo SQLite file persists between
   runs (delete `apps/inspector/.data/demo.db` to reseed). Routing is client-side hash routing on one
-  static page (no SSR, no browser automation in this environment).
+  static page (no SSR).
 - The embedding is a neural model now, but nothing else is: contradiction detection, quality
   scoring and retention weights remain disclosed heuristics. The API embedder is the only path
   that touches the network, and only when explicitly selected.
@@ -442,3 +395,9 @@ node experiments/e1-retention.ts
 
 All experiment data is synthetic; embeddings and the E5 reader are disclosed stand-ins, and E6 is an
 explicit cost model. See `experiments/README.md`.
+
+## License and open core
+
+[Apache-2.0](LICENSE). The SDK, core, adapters, MCP server and CLI are open source under it. The
+hosted control plane and hosted web app live elsewhere and are proprietary. There are no paid tiers
+today: the local product is free, and team features may come later.
