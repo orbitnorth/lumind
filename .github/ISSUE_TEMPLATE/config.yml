@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Documentation
+    url: https://github.com/orbitnorth/lumind#readme
+    about: Quickstart, SDK surface, MCP server, inspector and limitations.
+  - name: Security report
+    url: https://github.com/orbitnorth/lumind/security/advisories/new
+    about: Please report vulnerabilities privately, not as a public issue.
