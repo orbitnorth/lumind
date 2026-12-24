@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/lumind"><img alt="npm" src="https://img.shields.io/npm/v/lumind?color=7c6cf0" /></a>
-  <a href="#tests"><img alt="tests" src="https://img.shields.io/badge/tests-61%20passing-brightgreen" /></a>
+  <a href="#tests"><img alt="tests" src="https://img.shields.io/badge/tests-65%20passing-brightgreen" /></a>
   <a href="#license-and-open-core"><img alt="license" src="https://img.shields.io/badge/license-Apache--2.0-blue" /></a>
   <a href="#quickstart"><img alt="node" src="https://img.shields.io/badge/node-%3E%3D24-informational" /></a>
   <a href="#mcp-server"><img alt="MCP" src="https://img.shields.io/badge/MCP-stdio-7c6cf0" /></a>
@@ -34,7 +34,7 @@ top of it; nothing destructive happens without an explicit call.
 ```bash
 pnpm install          # once: tokenizer + embedding deps
 pnpm model:fetch      # optional: cache the local MiniLM embedder (~24 MB)
-pnpm test             # 62 tests (1 pgvector suite skipped without a test DB)
+pnpm test             # 66 tests (1 pgvector suite skipped without a test DB)
 pnpm inspector        # memory inspector at http://localhost:3001
 pnpm example:support  # a support agent end to end
 ```
@@ -351,6 +351,7 @@ still override it for the session.
 | Token counts | **Real tokenizer** (`gpt-tokenizer`, o200k BPE) recorded in the manifest; the ~4 chars/token estimate is an explicit fallback only |
 | Cost in the manifest | **Explicit cost model** ($3/M in, $0.30/M cached, $15/M out), not a measured bill |
 | Retention utility + simulation | **Real** ranking/simulation; the weights are disclosed heuristics |
+| Retention enforcement | **Real**: `enforceRetention()` defaults to dry-run (writes nothing); a real run forgets via `forget()` semantics, refuses wholesale on legal hold (`policy_denied`), and appends one `retention.enforced` ledger event |
 | MCP transport and tools | **Real** minimal protocol subset over stdio |
 | Web inspector | **Real** `node:http` server + vanilla UI rendering actual SDK responses; no mocked data |
 | pgvector adapter | **Real** optional projection (`lumind/adapters/pgvector`, `pg` peer dep): SQL scope/kind filters, HNSW cosine index; contract suite runs when `LUMIND_TEST_PGVECTOR_URL` is set (see `docker-compose.pgvector.yml`), skipped otherwise |
@@ -365,9 +366,9 @@ pnpm test        # node --test "tests/**/*.test.ts"
 Measured result on Node 26.5.0:
 
 ```text
-ℹ tests 62
+ℹ tests 66
 ℹ suites 0
-ℹ pass 61
+ℹ pass 65
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 1

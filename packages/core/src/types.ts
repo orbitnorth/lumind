@@ -320,6 +320,31 @@ export type RetentionOptions = {
   capacity: number;
   policy?: "utility" | "fifo";
   halfLifeDays?: number;
+  /** Restrict candidates to one scope (default: all scopes). */
+  scope?: Scope;
+};
+
+export type EnforceRetentionOptions = RetentionOptions & {
+  /** Default true: report only, write nothing. */
+  dryRun?: boolean;
+  /** How candidates are forgotten. Default "soft". */
+  mode?: "soft" | "hard";
+  /** Recorded in every forget ledger event. */
+  reason?: string;
+};
+
+export type EnforceRetentionReport = {
+  dryRun: boolean;
+  mode: "soft" | "hard";
+  capacity: number;
+  policy: "utility" | "fifo";
+  candidates: number;
+  wouldForget: SimulationReport["wouldForget"];
+  /** Ids actually forgotten (empty on dry runs). */
+  forgotten: string[];
+  /** Candidates under legal hold; a real run refuses (policy_denied) instead of skipping silently. */
+  skippedLegalHold: string[];
+  tokensFreed: number;
 };
 
 export type HealthReport = {

@@ -54,6 +54,8 @@ import type {
   ContradictionCandidate,
   ContradictionJudge,
   ContradictionJudgeLimits,
+  EnforceRetentionOptions,
+  EnforceRetentionReport,
   CostModel,
   EmbeddingChoice,
   EmbeddingProvider,
@@ -1421,13 +1423,11 @@ export class LumindClient {
    * Read-only what-if: apply a capacity limit with utility or FIFO ranking and
    * report what would be kept or forgotten. Never deletes anything.
    */
-  async simulateRetention(opts: RetentionOptions): Promise<SimulationReport> {
-    if (!Number.isFinite(opts.capacity) || opts.capacity < 0) {
-      throw new LumindError("invalid_request", "simulateRetention: capacity must be >= 0");
-    }
-    const now = this.now();
-    const rows = this.db.prepare("SELECT * FROM memories WHERE status = 'active'").all() as MemoryRow[];
-    const items = rows.map((row) => {
+  private retentionItems(scope?: Scope) {
+    const { clauses, params } = this.scopeWhere(scope);
+    const where = ["status = 'active'", ...clauses].join(" AND ");
+    const rows = this.db.prepare(`SELECT * FROM memories WHERE ${where}`).all(...params) as MemoryRow[];
+    return rows.map((row) => {
       const m = this.rowToMemory(row);
       return {
         id: m.id,
@@ -1440,13 +1440,87 @@ export class LumindClient {
         pinned: m.metadata.pin === true,
       };
     });
-    return simulateRetention(items, {
+  }
+
+  async simulateRetention(opts: RetentionOptions): Promise<SimulationReport> {
+    if (!Number.isFinite(opts.capacity) || opts.capacity < 0) {
+      throw new LumindError("invalid_request", "simulateRetention: capacity must be >= 0");
+    }
+    return simulateRetention(this.retentionItems(opts.scope), {
       capacity: Math.floor(opts.capacity),
-      now,
+      now: this.now(),
       policy: opts.policy ?? "utility",
       halfLifeDays: opts.halfLifeDays,
       tokenizer: this.tokenizer,
     });
+  }
+
+  /**
+   * Apply a retention capacity. Dry-run (the default) is exactly the
+   * simulation plus legal-hold accounting, and writes nothing. A real run
+   * forgets the simulated losers via forget() semantics (soft keeps the row
+   * for audit, hard tombstones it), then appends one aggregate ledger event.
+   * If any candidate is under legal hold the whole run refuses with
+   * `policy_denied` before forgetting anything - held memories are never
+   * silently skipped past.
+   */
+  async enforceRetention(opts: EnforceRetentionOptions): Promise<EnforceRetentionReport> {
+    if (!opts || !Number.isFinite(opts.capacity) || opts.capacity < 0) {
+      throw new LumindError("invalid_request", "enforceRetention: capacity must be >= 0");
+    }
+    const dryRun = opts.dryRun ?? true;
+    const mode = opts.mode ?? "soft";
+    if (mode !== "soft" && mode !== "hard") {
+      throw new LumindError("invalid_request", `enforceRetention: unknown mode ${String(mode)}`);
+    }
+    const simulation = await this.simulateRetention(opts);
+    const held = new Set<string>();
+    for (const candidate of simulation.wouldForget) {
+      const memory = this.getMemory(candidate.id);
+      if (memory?.legalHold || this.policy.legalHold) held.add(candidate.id);
+    }
+    const skippedLegalHold = [...held];
+    const base: EnforceRetentionReport = {
+      dryRun,
+      mode,
+      capacity: simulation.capacity,
+      policy: simulation.policy,
+      candidates: simulation.candidates,
+      wouldForget: simulation.wouldForget,
+      forgotten: [],
+      skippedLegalHold,
+      tokensFreed: simulation.tokensFreed,
+    };
+    if (dryRun) return base;
+    if (skippedLegalHold.length > 0) {
+      throw new LumindError(
+        "policy_denied",
+        `enforceRetention refused: ${skippedLegalHold.length} candidate(s) under legal hold (${skippedLegalHold.join(", ")})`,
+        { details: { skippedLegalHold, capacity: simulation.capacity, policy: simulation.policy } },
+      );
+    }
+    const reason = opts.reason ?? `retention enforcement (${simulation.policy}, capacity ${simulation.capacity})`;
+    const forgotten: string[] = [];
+    for (const candidate of simulation.wouldForget) {
+      await this.forget(candidate.id, { reason, mode });
+      forgotten.push(candidate.id);
+    }
+    this.append(
+      "retention",
+      `policy:${simulation.policy}`,
+      "retention.enforced",
+      {
+        capacity: simulation.capacity,
+        policy: simulation.policy,
+        mode,
+        forgotten,
+        tokensFreed: simulation.tokensFreed,
+        reason,
+        scope: opts.scope ?? null,
+      },
+      this.now(),
+    );
+    return { ...base, forgotten };
   }
 
   // ---------------------------------------------------------- promised surface
