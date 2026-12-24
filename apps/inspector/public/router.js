@@ -8,6 +8,7 @@ export const ROUTES = [
   { id: "memories", nav: "memories", pattern: /^#\/memories$/ },
   { id: "pack", nav: "pack", pattern: /^#\/pack$/ },
   { id: "ledger", nav: "ledger", pattern: /^#\/ledger$/ },
+  { id: "health", nav: "health", pattern: /^#\/health$/ },
 ];
 
 // Trim, drop a query string, collapse trailing slashes and lower-case.

@@ -115,6 +115,7 @@ const PAGE_RENDERERS = {
   memories: () => renderMemoriesPage(),
   pack: () => renderPackPage(),
   ledger: () => renderLedgerPage(),
+  health: () => renderHealthPage(),
 };
 
 let renderToken = 0;
@@ -184,6 +185,9 @@ async function renderOverview() {
         }</div>
       </section>
     </div>`,
+    mount: () => {
+      $$("[data-open-memory]").forEach((btn) => btn.addEventListener("click", () => void openMemory(btn.dataset.openMemory)));
+    },
   };
 }
 
@@ -211,6 +215,7 @@ function reviewRow(r) {
       <div class="mini muted mono">${esc(r.memoryId)}${r.relatedId ? ` ↔ ${esc(r.relatedId)}` : ""}</div>
     </div>
     <span class="mini muted">${fmtTime(r.createdAt)}</span>
+    <button class="btn" data-open-memory="${esc(r.memoryId)}">Inspect →</button>
   </div>`;
 }
 
@@ -537,7 +542,21 @@ function renderDrawer(d) {
     .map(
       (r) => `<div class="prov-item"><strong>${esc(r.kind)}</strong>
         <span class="mono">${esc(r.status)}</span>
-        <div class="muted">${esc(r.reason)}</div></div>`,
+        <div class="muted">${esc(r.reason)}</div>
+        ${
+          r.status === "open"
+            ? `<div class="review-resolve">
+                 <select data-review-action="${esc(r.id)}" aria-label="Resolution for ${esc(r.id)}">
+                   <option value="keep">keep both</option>
+                   <option value="supersede">supersede</option>
+                   <option value="forget">forget</option>
+                   <option value="redact">redact PII</option>
+                 </select>
+                 <input data-review-reason="${esc(r.id)}" placeholder="Reason (required)" aria-label="Resolution reason" />
+                 <button class="btn" data-resolve-review="${esc(r.id)}">Resolve</button>
+               </div>`
+            : ""
+        }</div>`,
     )
     .join("");
   const retrievals = (d.retrievals ?? [])
@@ -588,6 +607,30 @@ function renderDrawer(d) {
         <button class="btn danger" id="forget-btn">Forget</button>
       </div>
     </div>`;
+
+  $$("[data-resolve-review]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.resolveReview;
+      const action = $(`[data-review-action="${CSS.escape(id)}"]`)?.value ?? "keep";
+      const reason = $(`[data-review-reason="${CSS.escape(id)}"]`)?.value.trim() ?? "";
+      if (!reason) {
+        alert("A reason is required to resolve a review.");
+        return;
+      }
+      btn.disabled = true;
+      try {
+        await api(`/api/reviews/${encodeURIComponent(id)}/resolve`, {
+          method: "POST",
+          body: JSON.stringify({ action, reason }),
+        });
+        closeDrawer();
+        await renderRoute();
+      } catch (err) {
+        btn.disabled = false;
+        alert(err.message);
+      }
+    });
+  });
 
   $("#drawer-close").addEventListener("click", closeDrawer);
   $("#forget-btn").addEventListener("click", async () => {
@@ -739,6 +782,41 @@ function ledgerRow(e) {
     <div class="ledger-entity">${esc(e.entityId)}</div>
     <div class="ledger-payload">${esc(shortPayload(e.payload))}</div>
   </div>`;
+}
+
+// -------------------------------------------------------------------- health
+
+async function renderHealthPage() {
+  const data = await api("/api/health");
+  const h = data.health;
+  const byStatus = Object.entries(h.byStatus ?? {})
+    .map(([status, count]) => `<div><dt>${esc(status)}</dt><dd>${esc(count)}</dd></div>`)
+    .join("");
+  return {
+    html: `${pageHead("Health", "Ledger health: counts, open reviews, and the mean-quality score.", "Lumind / Health", `<button class="btn" id="health-refresh">Refresh</button>`)}
+    <div class="stat-grid">
+      ${statCard("Memories", h.total, "all statuses", "#/memories")}
+      ${statCard("Quality score", `${Math.round(h.score * 100)}%`, "mean quality across memories", "#/health")}
+      ${statCard("Open reviews", h.duplicates + h.contradictions, `${h.duplicates} duplicates · ${h.contradictions} contradictions`, "#/overview")}
+    </div>
+    <div class="overview-grid">
+      <section class="panel">
+        <div class="panel-head"><h2>By status</h2><p>Sensitive (PII-flagged): ${esc(h.pii)}</p></div>
+        <dl class="facts">${byStatus || `<div><dt>none</dt><dd>0</dd></div>`}</dl>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>Runtime</h2><p>Current embedder and tokenizer.</p></div>
+        <dl class="facts">
+          <div><dt>embedder</dt><dd>${esc(data.embedding.provider)}:${esc(data.embedding.modelId)} (${esc(data.embedding.dimensions)}d)</dd></div>
+          <div><dt>tokenizer</dt><dd>${esc(data.tokenizer.id)} (${data.tokenizer.exact ? "exact" : "estimate"})</dd></div>
+          <div><dt>scope</dt><dd>${data.scope ? esc(JSON.stringify(data.scope)) : "all"}</dd></div>
+        </dl>
+      </section>
+    </div>`,
+    mount: () => {
+      $("#health-refresh").addEventListener("click", () => void renderRoute());
+    },
+  };
 }
 
 // -------------------------------------------------------------------- wiring

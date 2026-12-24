@@ -1,7 +1,8 @@
 // Tiny node:http server for the Lumind inspector.
 //
-//   pnpm inspector      -> http://localhost:3001
+//   pnpm inspector      -> http://127.0.0.1:3001 (loopback only, by default)
 //   PORT=4000 pnpm inspector -> another port
+//   INSPECTOR_HOST=0.0.0.0 pnpm inspector -> bind another interface (opt-in)
 //   LUMIND_WEB_DB=...   -> another SQLite file (default apps/inspector/.data/demo.db)
 //
 // Serves one static page from public/ and a JSON API under /api. No framework,
@@ -19,6 +20,9 @@ const APP_DIR = fileURLToPath(new URL(".", import.meta.url));
 const PUBLIC_DIR = resolve(APP_DIR, "public");
 const DB_PATH = process.env.LUMIND_WEB_DB ?? join(APP_DIR, ".data", "demo.db");
 const PORT = Number(process.env.PORT ?? 3001);
+// Loopback by default: this is an unauthenticated local tool, so it must not
+// silently listen on every interface. INSPECTOR_HOST opts into another bind.
+const HOST = process.env.INSPECTOR_HOST ?? "127.0.0.1";
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -97,10 +101,10 @@ const server = createServer((req, res) => {
   })();
 });
 
-server.listen(PORT, () => {
+server.listen(PORT, HOST, () => {
   const embedding = lumind.embeddingInfo();
   const tokens = lumind.tokenizerInfo();
-  console.log(`Lumind web inspector: http://localhost:${PORT}`);
+  console.log(`Lumind web inspector: http://${HOST}:${PORT}`);
   console.log(`  db:   ${DB_PATH}`);
   console.log(`  embed: ${embedding.provider}:${embedding.modelId} (${embedding.dimensions}d)`);
   console.log(`  tokens: ${tokens.exact ? "exact" : "estimate"} ${tokens.id}`);

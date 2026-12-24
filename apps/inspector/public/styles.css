@@ -347,6 +347,8 @@ body.run-mode .agent-switch { display: none; }
 .forget-box { margin-top: 18px; padding: 14px; border: 1px solid rgba(185, 28, 28, 0.3); border-radius: 0; background: var(--red-bg); }
 .forget-box h3 { margin-top: 0; color: var(--red); }
 .forget-row { display: grid; grid-template-columns: minmax(0, 1fr) 90px auto; gap: 7px; }
+.review-resolve { display: grid; grid-template-columns: 130px minmax(0, 1fr) auto; gap: 7px; margin-top: 8px; }
+@media (max-width: 640px) { .review-resolve { grid-template-columns: 1fr; } }
 
 /* ------------------------------------------------------------ responsive */
 @media (max-width: 1080px) {

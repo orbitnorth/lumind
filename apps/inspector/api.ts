@@ -15,6 +15,7 @@ import {
   type MemorySource,
   type MemoryStatus,
   type Placement,
+  type ReviewAction,
   type Scope,
 } from "../../packages/sdk/src/index.ts";
 import { AGENTS } from "./agents.ts";
@@ -276,6 +277,30 @@ async function listAgents(lm: LumindClient, now: () => string): Promise<ApiRespo
   });
 }
 
+async function getHealth(lm: LumindClient, query: URLSearchParams): Promise<ApiResponse> {
+  const scope = parseScopeText(query.get("scope"));
+  return json(200, {
+    health: lm.health(scope),
+    embedding: lm.embeddingInfo(),
+    tokenizer: lm.tokenizerInfo(),
+    scope: scope ?? null,
+  });
+}
+
+const REVIEW_ACTIONS: ReviewAction[] = ["keep", "forget", "supersede", "redact"];
+
+async function resolveReview(lm: LumindClient, id: string, body: unknown): Promise<ApiResponse> {
+  const record = asRecord(body);
+  const action = optString(record.action) as ReviewAction | undefined;
+  if (!action || !REVIEW_ACTIONS.includes(action)) {
+    throw new LumindError("invalid_request", `action must be one of ${REVIEW_ACTIONS.join(", ")}`);
+  }
+  const reason = optString(record.reason);
+  if (!reason) throw new LumindError("invalid_request", "reason is required to resolve a review");
+  const memory = await lm.resolveReview(id, action, { reason });
+  return json(200, { ok: true, reviewId: id, action, memory });
+}
+
 async function listReviews(lm: LumindClient, query: URLSearchParams): Promise<ApiResponse> {
   const status = query.get("status") === "resolved" ? "resolved" : "open";
   const raw = Number(query.get("limit") ?? 20);
@@ -310,6 +335,8 @@ export async function handleApi(lumind: LumindClient, req: ApiRequest): Promise<
     if (resource === "pack" && !id && method === "POST") return await runPack(lumind, req.body);
     if (resource === "agents" && !id && method === "GET") return await listAgents(lumind, now);
     if (resource === "reviews" && !id && method === "GET") return await listReviews(lumind, query);
+    if (resource === "reviews" && id && action === "resolve" && method === "POST") return await resolveReview(lumind, id, req.body);
+    if (resource === "health" && !id && method === "GET") return await getHealth(lumind, query);
     if (resource === "scenarios" && id && !action && method === "POST") {
       if (!isScenarioName(id)) return json(404, { error: { code: "not_found", message: `unknown scenario ${id}` } });
       return json(200, await runScenario(lumind, id));
