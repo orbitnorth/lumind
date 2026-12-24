@@ -1,6 +1,6 @@
 {
   "name": "@lumind/inspector",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "description": "Lumind memory inspector: node:http JSON API + hash-routed UI over the SDK",

@@ -1,6 +1,6 @@
 {
   "name": "lumind",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Inspectable, budgeted memory for AI agents: ledger, context compiler with manifest, MCP server. Local-first TypeScript.",
   "license": "Apache-2.0",
   "author": "OrbitNorth (https://orbitnorth.space)",
