@@ -1016,8 +1016,11 @@ export class LumindClient {
 
     // Optional adapter as an extra candidate source. The merge is a simple RRF
     // of the local ranking and the adapter ranking, not a learned reranker.
+    // Capability negotiation: an adapter without vector search is skipped here
+    // rather than silently misused (assertAdapterCapability throws where a
+    // caller explicitly requires the capability).
     let adapterHits: AdapterHit[] = [];
-    if (this.adapter) {
+    if (this.adapter && this.adapter.capabilities.vectorSearch) {
       try {
         adapterHits = await this.adapter.search(request.query, { scope }, k);
       } catch (err) {

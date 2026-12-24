@@ -3,62 +3,82 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createInMemoryAdapter, createSqliteAdapter, type Adapter } from "../packages/adapters/src/index.ts";
-import type { Memory } from "../packages/core/src/index.ts";
+import { createLumind, LumindError } from "../packages/sdk/src/index.ts";
+import {
+  assertAdapterCapability,
+  createInMemoryAdapter,
+  createSqliteAdapter,
+  type Adapter,
+} from "../packages/adapters/src/index.ts";
+import { contractMemory, runAdapterContractTests } from "./adapter-contract.ts";
+import { fixedClock } from "./helpers.ts";
 
-function memory(id: string, content: string, scope: Memory["scope"]): Memory {
-  return {
-    id,
-    scope,
-    kind: "semantic",
-    content,
-    contentHash: `hash_${id}`,
-    source: { kind: "chat", trust: "trusted" },
-    validAt: "2026-01-01T00:00:00.000Z",
-    invalidAt: null,
-    createdAt: "2026-01-01T00:00:00.000Z",
-    expiredAt: null,
-    status: "active",
-    sensitivity: "normal",
-    importance: 0.5,
-    metadata: {},
-    version: 1,
-    lastUsedAt: null,
-    useCount: 0,
-    legalHold: false,
-    scores: { duplicate: 0, contradiction: 0, staleness: 0, pii: 0, missingSource: 0, quality: 1 },
-  };
-}
+runAdapterContractTests("in-memory", async () => ({ adapter: createInMemoryAdapter() }));
 
-test("adapters: in-memory and SQLite satisfy the same contract", async () => {
+runAdapterContractTests("sqlite", async () => {
   const dir = mkdtempSync(join(tmpdir(), "lumind-adapters-"));
-  const sqlite = createSqliteAdapter({ dbPath: join(dir, "adapter.db") });
-  const adapters: Adapter[] = [createInMemoryAdapter(), sqlite];
+  const adapter = createSqliteAdapter({ dbPath: join(dir, "adapter.db") });
+  return {
+    adapter,
+    cleanup: () => {
+      adapter.close();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    },
+  };
+});
+
+// A keyword embedder with an obvious geometry: "deploy" texts near [1,0],
+// everything else near [0,1]. Proves adapters search with the injected
+// embedder instead of silently falling back to the hash stand-in.
+let embedCalls = 0;
+const keywordEmbedder = async (texts: string[]): Promise<Float64Array[]> => {
+  embedCalls += texts.length;
+  return texts.map((t) => {
+    const deploy = /deploy/i.test(t);
+    return new Float64Array(deploy ? [1, 0] : [0, 1]);
+  });
+};
+
+test("adapters: an injected embedder drives search in both shipped adapters", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lumind-adapters-embed-"));
+  const sqlite = createSqliteAdapter({ dbPath: join(dir, "adapter.db"), embed: keywordEmbedder });
   try {
-    for (const adapter of adapters) {
-      const a = memory("mem_a", "Deploys happen on Tuesdays.", { agentId: "ops" });
-      const b = memory("mem_b", "Invoices are sent monthly.", { agentId: "ops" });
-      await adapter.write(a);
-      await adapter.write(b);
-
-      assert.equal((await adapter.get("mem_a"))?.content, a.content);
-      const hits = await adapter.search("deploy schedule tuesday", { scope: { agentId: "ops" } }, 5);
-      assert.equal(hits[0]?.memoryId, "mem_a");
-      assert.equal((await adapter.search("deploy", { scope: { agentId: "other" } }, 5)).length, 0);
-      assert.equal((await adapter.search("deploy", { kinds: ["procedural"] }, 5)).length, 0);
-
-      await adapter.update("mem_a", { importance: 0.95 });
-      assert.equal((await adapter.get("mem_a"))?.importance, 0.95);
-
-      const exported: Memory[] = [];
-      for await (const m of adapter.export()) exported.push(m);
-      assert.equal(exported.length, 2);
-
-      await adapter.delete("mem_b");
-      assert.equal(await adapter.get("mem_b"), null);
+    for (const adapter of [createInMemoryAdapter({ embed: keywordEmbedder }), sqlite] as Adapter[]) {
+      await adapter.write(contractMemory("mem_deploy", "Unrelated wording about releases.", { agentId: "ops" }));
+      await adapter.write(contractMemory("mem_other", "Deploy deploy deploy.", { agentId: "ops" }));
+      // The fake memory contents are swapped on purpose: with the keyword
+      // embedder, "Deploy deploy deploy." is the deploy vector and must win
+      // a "deploy" query even though its wording is repetitive.
+      const hits = await adapter.search("deploy", { scope: { agentId: "ops" } }, 5);
+      assert.equal(hits[0]?.memoryId, "mem_other");
+      assert.ok(embedCalls > 0, "the injected embedder was actually used");
     }
   } finally {
     sqlite.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
+});
+
+test("adapters: capability negotiation throws adapter_capability_missing and pack skips vectorless adapters", async () => {
+  const base = createInMemoryAdapter();
+  const noVector: Adapter = {
+    ...base,
+    capabilities: { ...base.capabilities, vectorSearch: false },
+    async search() {
+      throw new Error("search must not be called on a vectorless adapter");
+    },
+  };
+
+  assert.throws(
+    () => assertAdapterCapability(noVector, "vectorSearch", "rank adapter hits"),
+    (err: unknown) => err instanceof LumindError && err.code === "adapter_capability_missing",
+  );
+  assertAdapterCapability(noVector, "export", "stream the projection");
+
+  const lm = createLumind({ dbPath: ":memory:", clock: fixedClock().now, adapter: noVector });
+  await lm.remember({ content: "Deploys happen on Tuesdays.", scope: { agentId: "ops" } });
+  const packed = await lm.pack({ query: "deploy schedule", scope: { agentId: "ops" }, budgetTokens: 200 });
+  assert.ok(packed.context.includes("Tuesdays"), "local ledger ranking still packs without adapter search");
+  assert.equal(packed.manifest.adapter.hits, 0);
+  lm.close();
 });
