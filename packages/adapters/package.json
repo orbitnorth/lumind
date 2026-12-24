@@ -1,6 +1,6 @@
 {
   "name": "@lumind/adapters",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Lumind adapter contract plus in-memory and SQLite adapters",

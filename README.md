@@ -50,7 +50,7 @@ import { createLumind } from "lumind";
 import { createSqliteAdapter } from "lumind/adapters/sqlite";
 ```
 
-Published on npm as [`lumind`](https://www.npmjs.com/package/lumind) (0.1.0). You can still run it
+Published on npm as [`lumind`](https://www.npmjs.com/package/lumind) (0.2.0). You can still run it
 from source: `pnpm install`, then `pnpm test` / `pnpm inspector`.
 
 | Package | Status | What it is |

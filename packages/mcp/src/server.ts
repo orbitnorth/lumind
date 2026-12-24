@@ -23,7 +23,7 @@ process.stderr.write(
   `lumind-mcp ready (db: ${dbPath}; embedding ${embedding.provider}:${embedding.modelId} ${embedding.dimensions}d; tokens ${tokens.exact ? "exact" : "estimate"}:${tokens.id})\n`,
 );
 
-const SERVER_INFO = { name: "lumind-mcp", version: "0.1.0" };
+const SERVER_INFO = { name: "lumind-mcp", version: "0.2.0" };
 
 type JsonRpcId = string | number | null;
 

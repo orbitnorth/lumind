@@ -1,6 +1,6 @@
 {
   "name": "@lumind/mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Lumind MCP server: memory_remember/recall/pack/forget/inspect over stdio",
