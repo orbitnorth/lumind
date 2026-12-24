@@ -65,7 +65,7 @@ export type DedupeMethod = "exact" | "minhash" | "embedding" | "cascade" | "off"
 
 export type RememberOptions = {
   dedupe?: DedupeMethod;
-  contradiction?: "flag" | "off";
+  contradiction?: "flag" | "off" | "judge";
 };
 
 export type ContradictionCandidate = {
@@ -74,6 +74,39 @@ export type ContradictionCandidate = {
   kind: "contradiction" | "update";
   confidence: number;
   reason: string;
+  /** "rules" for the heuristic detector, "judge" when an injected judge confirmed it. */
+  source?: "rules" | "judge";
+};
+
+// An injected judge decides whether a rules-flagged pair really conflicts.
+// Lumind ships no model call of its own: the caller wraps whatever model it
+// already uses. The judge is review-only - it can clear or confirm a rules
+// candidate, but it never merges, forgets or invalidates a memory.
+export type ContradictionJudgeInput = {
+  newerContent: string;
+  existingContent: string;
+  existingMemoryId: string;
+  ruleKind: "contradiction" | "update";
+  ruleConfidence: number;
+  ruleReason: string;
+};
+
+export type ContradictionJudgeVerdict = {
+  contradicts: boolean;
+  kind?: "contradiction" | "update";
+  confidence?: number;
+  reason?: string;
+};
+
+export type ContradictionJudge = (
+  input: ContradictionJudgeInput,
+) => Promise<ContradictionJudgeVerdict> | ContradictionJudgeVerdict;
+
+export type ContradictionJudgeLimits = {
+  /** Max judge calls for one remember() write. Default 1. */
+  maxPerWrite?: number;
+  /** Max judge calls per calendar day (by the client clock). Default 100. */
+  maxPerDay?: number;
 };
 
 export type ReviewKind = "duplicate" | "contradiction" | "stale" | "pii";
@@ -235,16 +268,18 @@ export type SimulationReport = {
   tokensFreed: number;
 };
 
+export type MemoryVersion = {
+  version: number;
+  content: string;
+  contentHash: string;
+  changedBy: string;
+  reason: string;
+  createdAt: string;
+};
+
 export type InspectReport = {
   memory: Memory;
-  versions: {
-    version: number;
-    content: string;
-    contentHash: string;
-    changedBy: string;
-    reason: string;
-    createdAt: string;
-  }[];
+  versions: MemoryVersion[];
   edges: { relation: string; memoryId: string; reason: string | null; createdAt: string }[];
   retrievals: {
     eventId: string;

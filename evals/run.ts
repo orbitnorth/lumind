@@ -1,0 +1,299 @@
+// EVAL-1: one-command eval harness.
+//
+//   node evals/run.ts --suite fixture --systems lumind,full-context,bm25 --out evals/reports/fixture
+//   node evals/run.ts --suite longmemeval-s --data ./longmemeval.jsonl --out evals/reports/longmemeval-s
+//
+// Suites:
+// - fixture: built-in synthetic smoke cases (8 questions). Verifies the
+//   harness plumbing only; it is NOT a quality claim and must not be quoted
+//   as one.
+// - longmemeval-s / longmemeval-mini / file: reads a JSONL (or JSON array)
+//   file you supply via --data. Nothing is downloaded: check the dataset
+//   license yourself and convert it to the shape below first. Required per
+//   line: question, answer (the gold), and contexts (the passages to ingest).
+//   Aliases accepted: question_id/id, gold/expected, haystack/haystack_sessions/
+//   documents/context.
+//
+// Systems always include the full-context baseline unless you say otherwise:
+// - lumind: ingest contexts, answer from the pack() context (budget 800).
+// - full-context: answer from every context passage joined together.
+// - bm25: answer from the top-5 recall() hits joined together.
+//
+// The "answerer" is an offline extractive stand-in (the sentence with the
+// largest content-word overlap with the question), not an LLM. Correctness is
+// normalized containment of the gold answer in the extracted sentence. Cost
+// is therefore not measured (null), and embedder/tokenizer versions are
+// recorded in every report. Swap the answerer for a real model only behind
+// explicit keys; the harness itself never calls a network.
+
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { contentWords, createLumind, tokenEstimate } from "../packages/sdk/src/index.ts";
+
+type EvalCase = { id: string; question: string; answer: string; contexts: string[] };
+type SystemName = "lumind" | "full-context" | "bm25";
+
+const ALL_SYSTEMS: SystemName[] = ["lumind", "full-context", "bm25"];
+const PACK_BUDGET = 800;
+
+const FIXTURE_CASES: EvalCase[] = [
+  {
+    id: "q01-invoice-channel",
+    question: "How does the customer prefer to receive invoices?",
+    answer: "Customer prefers invoices by email.",
+    contexts: ["Customer prefers invoices by email.", "Customer is on the Pro plan.", "Support hours are Monday to Friday."],
+  },
+  {
+    id: "q02-timeout",
+    question: "What is the service timeout?",
+    answer: "Service timeout is 30 seconds.",
+    contexts: ["Service timeout is 30 seconds.", "The API is stable.", "Deploy freeze starts Monday."],
+  },
+  {
+    id: "q03-deploy-day",
+    question: "When do deploys happen?",
+    answer: "Deploys happen on Tuesdays.",
+    contexts: ["Deploys happen on Tuesdays.", "The office opens at 9am.", "Project X uses Postgres."],
+  },
+  {
+    id: "q04-timezone",
+    question: "What is the user's timezone?",
+    answer: "User timezone is CET.",
+    contexts: ["User timezone is CET.", "User speaks French.", "User lives in Paris."],
+  },
+  {
+    id: "q05-rate-limit",
+    question: "What is Acme's API rate limit?",
+    answer: "Acme API rate limit is 100 rpm.",
+    contexts: ["Acme API rate limit is 100 rpm.", "Acme timeout is 30 seconds.", "The API is stable."],
+  },
+  {
+    id: "q06-repo-owner",
+    question: "Who is the owner of repo A?",
+    answer: "Alice is the owner of repo A.",
+    contexts: ["Alice is the owner of repo A.", "Bob reviewed repo B yesterday.", "Repo A CI is green."],
+  },
+  {
+    id: "q07-dog",
+    question: "Does the user have a dog?",
+    answer: "User has a dog.",
+    contexts: ["User has a dog.", "User has two cats.", "User lives in Berlin."],
+  },
+  {
+    id: "q08-plan",
+    question: "What plan is the user on?",
+    answer: "User plan is Pro.",
+    contexts: ["User plan is Pro.", "User invoice address is in Lyon.", "Support is closed on Sundays."],
+  },
+];
+
+function parseArgs(argv: string[]): { suite: string; systems: SystemName[]; out: string; data?: string } {
+  const flag = (name: string): string | undefined => {
+    const i = argv.indexOf(name);
+    return i >= 0 ? argv[i + 1] : undefined;
+  };
+  const suite = flag("--suite") ?? "fixture";
+  const systemsRaw = flag("--systems") ?? "lumind,full-context,bm25";
+  const systems = systemsRaw.split(",").map((s) => s.trim()).filter((s) => s.length > 0) as SystemName[];
+  for (const s of systems) {
+    if (!ALL_SYSTEMS.includes(s)) throw new Error(`unknown system "${s}" (expected one of ${ALL_SYSTEMS.join(", ")})`);
+  }
+  if (systems.length === 0) throw new Error("--systems must name at least one system");
+  const out = flag("--out") ?? join("evals", "reports", suite);
+  return { suite, systems, out, data: flag("--data") };
+}
+
+function flattenContext(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) return value.map(flattenContext).join("\n");
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    for (const key of ["content", "text", "session", "turns", "messages"]) {
+      if (key in record) return flattenContext(record[key]);
+    }
+    return Object.values(record).map(flattenContext).join("\n");
+  }
+  return value === null || value === undefined ? "" : String(value);
+}
+
+function loadCases(suite: string, data: string | undefined): EvalCase[] {
+  if (suite === "fixture") return FIXTURE_CASES;
+  if (suite !== "longmemeval-s" && suite !== "longmemeval-mini" && suite !== "file") {
+    throw new Error(`unknown suite "${suite}" (expected fixture, longmemeval-s, longmemeval-mini or file)`);
+  }
+  if (!data) {
+    throw new Error(
+      `suite "${suite}" needs --data <path>: download the dataset yourself (check its license), ` +
+        `convert it to JSONL lines of {question, answer, contexts}, and pass the path. The harness never downloads.`,
+    );
+  }
+  if (!existsSync(data)) throw new Error(`eval data file not found: ${data}`);
+  const text = readFileSync(data, "utf8").trim();
+  const rows: Record<string, unknown>[] = text.startsWith("[")
+    ? (JSON.parse(text) as Record<string, unknown>[])
+    : text.split("\n").filter((l) => l.trim().length > 0).map((l) => JSON.parse(l) as Record<string, unknown>);
+  const cases: EvalCase[] = rows.map((row, index) => {
+    const id = String(row.question_id ?? row.id ?? `q${index + 1}`);
+    const question = typeof row.question === "string" ? row.question : "";
+    const answer = String(row.answer ?? row.gold ?? row.expected ?? "");
+    const rawContexts = row.contexts ?? row.haystack_sessions ?? row.haystack ?? row.documents ?? (row.context ? [row.context] : []);
+    const contexts = (Array.isArray(rawContexts) ? rawContexts : [rawContexts]).map(flattenContext).filter((c) => c.length > 0);
+    if (!question || !answer || contexts.length === 0) {
+      throw new Error(`eval case ${id} (line ${index + 1}) needs question, answer and at least one context`);
+    }
+    return { id, question, answer, contexts };
+  });
+  if (cases.length === 0) throw new Error(`eval data file ${data} contains no cases`);
+  return cases;
+}
+
+function extractiveAnswer(question: string, context: string): string {
+  const sentences = context.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter((s) => s.length > 0);
+  if (sentences.length === 0) return "";
+  const qWords = new Set(contentWords(question));
+  let best = sentences[0] as string;
+  let bestScore = -1;
+  for (const sentence of sentences) {
+    const words = new Set(contentWords(sentence));
+    let shared = 0;
+    for (const w of qWords) if (words.has(w)) shared++;
+    if (shared > bestScore) {
+      bestScore = shared;
+      best = sentence;
+    }
+  }
+  return best;
+}
+
+function normalize(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().replace(/\s+/g, " ");
+}
+
+function mean(values: number[]): number {
+  return values.length === 0 ? 0 : values.reduce((a, b) => a + b, 0) / values.length;
+}
+
+function p95(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.max(0, Math.ceil(0.95 * sorted.length) - 1)] as number;
+}
+
+type AnswerRecord = {
+  id: string;
+  system: SystemName;
+  question: string;
+  answer: string;
+  gold: string;
+  correct: boolean;
+  tokens: number;
+  latencyMs: number;
+  costUsd: null;
+  contextPreview: string;
+};
+
+async function runSystem(system: SystemName, evalCase: EvalCase): Promise<AnswerRecord> {
+  // Latency covers only the answering phase (pack/recall + extraction), not
+  // per-question client setup or ingestion, so systems stay comparable.
+  let started = performance.now();
+  let context = "";
+  let tokens = 0;
+  if (system === "full-context") {
+    context = evalCase.contexts.join("\n");
+    tokens = tokenEstimate(context);
+  } else {
+    const lm = createLumind({ dbPath: ":memory:" });
+    try {
+      for (const passage of evalCase.contexts) {
+        await lm.remember({ content: passage, scope: { namespace: "eval" }, source: { kind: "document" } });
+      }
+      started = performance.now();
+      if (system === "lumind") {
+        const packed = await lm.pack({ query: evalCase.question, scope: { namespace: "eval" }, budgetTokens: PACK_BUDGET });
+        context = packed.context;
+        tokens = packed.tokens;
+      } else {
+        const hits = await lm.recall({ query: evalCase.question, scope: { namespace: "eval" }, k: 5 });
+        context = hits.map((h) => h.memory.content).join("\n");
+        tokens = tokenEstimate(context);
+      }
+    } finally {
+      lm.close();
+    }
+  }
+  const answer = extractiveAnswer(evalCase.question, context);
+  const latencyMs = Math.round((performance.now() - started) * 10) / 10;
+  const gold = normalize(evalCase.answer);
+  return {
+    id: evalCase.id,
+    system,
+    question: evalCase.question,
+    answer,
+    gold: evalCase.answer,
+    correct: gold.length > 0 && normalize(answer).includes(gold),
+    tokens,
+    latencyMs,
+    costUsd: null,
+    contextPreview: context.length > 2000 ? `${context.slice(0, 2000)}…[truncated]` : context,
+  };
+}
+
+async function main(): Promise<void> {
+  const { suite, systems, out, data } = parseArgs(process.argv.slice(2));
+  const cases = loadCases(suite, data);
+
+  const probe = createLumind({ dbPath: ":memory:" });
+  const embedding = probe.embeddingInfo();
+  const tokenizer = probe.tokenizerInfo();
+  probe.close();
+
+  const answersDir = join(out, "answers");
+  const summaries: { system: SystemName; accuracy: number; meanTokens: number; p95LatencyMs: number; correct: number }[] = [];
+  for (const system of systems) {
+    const records: AnswerRecord[] = [];
+    for (const evalCase of cases) records.push(await runSystem(system, evalCase));
+    mkdirSync(join(answersDir, system), { recursive: true });
+    for (const record of records) {
+      writeFileSync(join(answersDir, system, `${record.id}.json`), `${JSON.stringify(record, null, 2)}\n`);
+    }
+    summaries.push({
+      system,
+      accuracy: records.filter((r) => r.correct).length / records.length,
+      meanTokens: Math.round(mean(records.map((r) => r.tokens))),
+      p95LatencyMs: p95(records.map((r) => r.latencyMs)),
+      correct: records.filter((r) => r.correct).length,
+    });
+  }
+
+  const lines = [
+    `# Lumind eval report — ${suite}`,
+    "",
+    `Generated: ${new Date().toISOString()}`,
+    `Suite: \`${suite}\` · Questions: ${cases.length} · Systems: ${systems.join(", ")}`,
+    `Embedder: ${embedding.provider}:${embedding.modelId} (${embedding.dimensions}d) · Tokenizer: ${tokenizer.id} (${tokenizer.exact ? "exact" : "estimate"})`,
+    "Answerer: offline extractive stand-in (not an LLM) · Correctness: normalized gold containment · Cost: not measured (offline)",
+    "",
+    "| System | Accuracy | Correct | Mean tokens | p95 latency (ms) | Cost |",
+    "| --- | ---: | ---: | ---: | ---: | --- |",
+    ...summaries.map(
+      (s) => `| ${s.system} | ${s.accuracy.toFixed(3)} | ${s.correct}/${cases.length} | ${s.meanTokens} | ${s.p95LatencyMs} | n/a (offline) |`,
+    ),
+    "",
+    suite === "fixture"
+      ? "Fixture suite: synthetic smoke cases that verify harness plumbing. Not a quality claim — do not quote these numbers as benchmark results."
+      : "Per-question files are in `answers/<system>/`. Full-context is the baseline to beat on accuracy; compare tokens, latency and cost alongside it.",
+    "",
+  ];
+  mkdirSync(out, { recursive: true });
+  const reportPath = join(out, "report.md");
+  writeFileSync(reportPath, lines.join("\n"));
+  console.log(`eval (${suite}): wrote ${reportPath}`);
+  for (const s of summaries) {
+    console.log(`  ${s.system}: accuracy ${s.accuracy.toFixed(3)} (${s.correct}/${cases.length}), mean tokens ${s.meanTokens}, p95 ${s.p95LatencyMs}ms`);
+  }
+}
+
+main().catch((err: unknown) => {
+  console.error(`eval failed: ${err instanceof Error ? err.message : String(err)}`);
+  process.exitCode = 1;
+});

@@ -56,5 +56,10 @@ plans/
 test-results/
 playwright-report/
 
+# eval run output (per-question files); the fixture report.md is checked in
+evals/reports/*
+!evals/reports/fixture/
+evals/reports/fixture/answers/
+
 # packed tarballs
 *.tgz

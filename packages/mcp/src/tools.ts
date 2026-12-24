@@ -1,8 +1,8 @@
-// MCP tool definitions and dispatch for the five Lumind memory tools.
+// MCP tool definitions and dispatch for the Lumind memory tools.
 // Tool failures are returned as MCP tool results with isError: true (per the
 // MCP spec), not as JSON-RPC errors.
 
-import { LumindError, type LumindClient, type ForgetOptions, type MemoryKind, type Placement, type Scope } from "../../sdk/src/index.ts";
+import { LumindError, type LumindClient, type ForgetOptions, type MemoryKind, type Placement, type ReviewAction, type ReviewStatus, type Scope } from "../../sdk/src/index.ts";
 
 export type ToolDef = {
   name: string;
@@ -108,6 +108,68 @@ export const TOOL_DEFS: ToolDef[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: "memory_review_list",
+    description: "List review items (duplicates, contradictions, stale, PII), newest first. Use with memory_review_resolve to work the review queue.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        status: { type: "string", enum: ["open", "resolved"] },
+        limit: { type: "integer", minimum: 1, maximum: 200 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "memory_review_resolve",
+    description: "Resolve a review item: keep both memories, forget, supersede, or redact the reviewed memory. A reason is required and recorded. Never auto-invalidates.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        reviewId: { type: "string", description: "Review id, e.g. rev_1" },
+        action: { type: "string", enum: ["keep", "forget", "supersede", "redact"] },
+        reason: { type: "string", description: "Why this resolution (recorded in the ledger)" },
+      },
+      required: ["reviewId", "action", "reason"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "memory_health",
+    description: "Health snapshot: totals by status, open duplicate/contradiction reviews, sensitive memories, and the mean-quality score for a scope.",
+    inputSchema: {
+      type: "object",
+      properties: { scope: scopeSchema },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "memory_simulate_retention",
+    description: "Read-only retention what-if: what a capacity limit would keep or forget under the utility or FIFO policy. Never deletes anything.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        capacity: { type: "integer", minimum: 0 },
+        policy: { type: "string", enum: ["utility", "fifo"] },
+        halfLifeDays: { type: "number", minimum: 0 },
+      },
+      required: ["capacity"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "memory_ledger",
+    description: "Read the append-only ledger in insertion order. Filter to one entity id or poll with afterId.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        limit: { type: "integer", minimum: 1, maximum: 1000 },
+        entityId: { type: "string" },
+        afterId: { type: "integer", minimum: 0 },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 type Args = Record<string, unknown>;
@@ -168,6 +230,44 @@ export async function callTool(lm: LumindClient, name: string, args: Args): Prom
     if (name === "memory_inspect") {
       const report = await lm.inspect(requireString(args, "id"));
       return { text: JSON.stringify(report, null, 2), isError: false };
+    }
+    if (name === "memory_review_list") {
+      const items = await lm.review({
+        status: args.status as ReviewStatus | undefined,
+        limit: args.limit as number | undefined,
+      });
+      return { text: JSON.stringify(items, null, 2), isError: false };
+    }
+    if (name === "memory_review_resolve") {
+      const action = args.action;
+      if (action !== "keep" && action !== "forget" && action !== "supersede" && action !== "redact") {
+        throw new LumindError("invalid_request", "action must be one of keep, forget, supersede, redact");
+      }
+      const memory = await lm.resolveReview(requireString(args, "reviewId"), action as ReviewAction, {
+        reason: requireString(args, "reason"),
+      });
+      return { text: JSON.stringify(memory, null, 2), isError: false };
+    }
+    if (name === "memory_health") {
+      const report = lm.health(args.scope as Scope | undefined);
+      return { text: JSON.stringify(report, null, 2), isError: false };
+    }
+    if (name === "memory_simulate_retention") {
+      if (typeof args.capacity !== "number") throw new LumindError("invalid_request", "capacity must be a number");
+      const report = await lm.simulateRetention({
+        capacity: args.capacity,
+        policy: args.policy as "utility" | "fifo" | undefined,
+        halfLifeDays: args.halfLifeDays as number | undefined,
+      });
+      return { text: JSON.stringify(report, null, 2), isError: false };
+    }
+    if (name === "memory_ledger") {
+      const events = await lm.ledger({
+        limit: args.limit as number | undefined,
+        entityId: args.entityId as string | undefined,
+        afterId: args.afterId as number | undefined,
+      });
+      return { text: JSON.stringify(events, null, 2), isError: false };
     }
     return { text: `unknown tool: ${name}`, isError: true };
   } catch (err) {

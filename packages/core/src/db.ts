@@ -8,6 +8,7 @@
 // node:sqlite is synchronous; the SDK is async at the edges but does not need a
 // connection pool for a local embedded database.
 
+import { existsSync, statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
 export type LedgerEvent = {
@@ -19,10 +20,14 @@ export type LedgerEvent = {
   at?: string;
 };
 
-const SCHEMA = `
+const PRAGMAS = `
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
+`;
 
+// The baseline schema is exactly what 0.1.0 created (all CREATE ... IF NOT
+// EXISTS), so it is safe to run against a 0.1.0 database and lose nothing.
+const SCHEMA = `
 CREATE TABLE IF NOT EXISTS memories (
   id TEXT PRIMARY KEY,
   scope_key TEXT NOT NULL,
@@ -141,9 +146,100 @@ CREATE TABLE IF NOT EXISTS ledger_events (
 CREATE INDEX IF NOT EXISTS idx_ledger_entity ON ledger_events(entity, entity_id);
 `;
 
+// --- Versioned migrations (CORE-1) ----------------------------------------
+//
+// The schema version lives in `PRAGMA user_version`. 0.1.0 databases have
+// user_version 0 and the baseline tables already present; migrating them to
+// v1 only stamps the version (the baseline DDL is all IF NOT EXISTS) and
+// records one `schema.migrated` ledger event. Fresh databases get the same
+// event, so provenance is uniform. Reopening a current database is a no-op:
+// no extra events, no backup churn. Before any migration is applied to a
+// non-empty file on disk, a `VACUUM INTO` backup copy is written next to it
+// (`<db>.pre-v<from>-schema-v<to>.bak`, numbered if one already exists).
+
+export const SCHEMA_VERSION = 1;
+
+export type SchemaMigration = {
+  version: number;
+  name: string;
+  up: (db: DatabaseSync) => void;
+};
+
+export const MIGRATIONS: SchemaMigration[] = [
+  {
+    version: 1,
+    name: "baseline-0.1.0-schema",
+    up: (db) => db.exec(SCHEMA),
+  },
+];
+
+export function getSchemaVersion(db: DatabaseSync): number {
+  const row = db.prepare("PRAGMA user_version").get() as { user_version: number | bigint } | undefined;
+  return row ? Number(row.user_version) : 0;
+}
+
+function hasMemoriesTable(db: DatabaseSync): boolean {
+  const row = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'memories'")
+    .get() as { name: string } | undefined;
+  return Boolean(row);
+}
+
+function backupBeforeMigration(db: DatabaseSync, dbPath: string, from: number, to: number): string | null {
+  if (dbPath === ":memory:" || !existsSync(dbPath)) return null;
+  if (statSync(dbPath).size === 0 || !hasMemoriesTable(db)) return null;
+  let backup = `${dbPath}.pre-v${from}-schema-v${to}.bak`;
+  for (let n = 1; existsSync(backup); n++) backup = `${dbPath}.pre-v${from}-schema-v${to}-${n}.bak`;
+  const quoted = `'${backup.replace(/'/g, "''")}'`;
+  db.exec(`VACUUM INTO ${quoted}`);
+  return backup;
+}
+
+/**
+ * Apply every migration above the database's current version, in order, in
+ * one transaction. Each applied migration writes one `schema.migrated`
+ * ledger event. Returns the versions applied by this call (empty when the
+ * database was already current).
+ */
+export function migrateLedger(db: DatabaseSync, dbPath?: string): number[] {
+  const from = getSchemaVersion(db);
+  if (from > SCHEMA_VERSION) {
+    throw new Error(
+      `lumind database schema v${from} is newer than this build supports (v${SCHEMA_VERSION}); upgrade lumind`,
+    );
+  }
+  const pending = MIGRATIONS.filter((m) => m.version > from && m.version <= SCHEMA_VERSION)
+    .sort((a, b) => a.version - b.version);
+  if (pending.length === 0) return [];
+
+  if (dbPath !== undefined) backupBeforeMigration(db, dbPath, from, SCHEMA_VERSION);
+
+  const applied: number[] = [];
+  db.exec("BEGIN");
+  try {
+    for (const migration of pending) {
+      migration.up(db);
+      db.exec(`PRAGMA user_version = ${migration.version}`);
+      appendLedger(db, {
+        entity: "schema",
+        entityId: `v${migration.version}`,
+        event: "schema.migrated",
+        payload: { from, to: migration.version, name: migration.name },
+      });
+      applied.push(migration.version);
+    }
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+  return applied;
+}
+
 export function openLedger(dbPath: string): DatabaseSync {
   const db = new DatabaseSync(dbPath);
-  db.exec(SCHEMA);
+  db.exec(PRAGMAS);
+  migrateLedger(db, dbPath);
   return db;
 }
 

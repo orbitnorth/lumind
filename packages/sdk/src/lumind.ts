@@ -52,15 +52,20 @@ import type {
 } from "../../adapters/src/index.ts";
 import type {
   ContradictionCandidate,
+  ContradictionJudge,
+  ContradictionJudgeLimits,
   CostModel,
   EmbeddingChoice,
   EmbeddingProvider,
   ForgetOptions,
+  HealthReport,
   InspectReport,
   LedgerEventView,
   Memory,
   MemoryKind,
   MemoryScores,
+  MemoryVersion,
+  PiiMatch,
   MemorySource,
   MemoryStatus,
   PackRequest,
@@ -93,6 +98,11 @@ import type {
  * - embedding: embedder choice; default "auto" (local ONNX when cached, else hash).
  * - tokenizer: token counter; default real BPE (gpt-tokenizer).
  * - modelCacheDir: where local ONNX model files live.
+ * - contradictionJudge: optional injected judge consulted only on pairs the
+ *   rules already flagged. Lumind ships no model call; supply a function that
+ *   wraps your own model. Review-only: it can clear or confirm a candidate,
+ *   never invalidate a memory. See "judge" under RememberOptions.
+ * - judgeLimits: per-write / per-day caps on judge calls.
  */
 export type CreateLumindOptions = {
   dbPath: string;
@@ -103,6 +113,13 @@ export type CreateLumindOptions = {
   embedding?: EmbeddingChoice;
   tokenizer?: TokenizerChoice;
   modelCacheDir?: string;
+  contradictionJudge?: ContradictionJudge;
+  judgeLimits?: ContradictionJudgeLimits;
+};
+
+export type ExportOptions = {
+  /** Only "jsonl" is supported: one JSON ledger event per yielded string. */
+  format?: "jsonl";
 };
 
 export type EmbeddingInfo = { modelId: string; dimensions: number; provider: string };
@@ -272,6 +289,8 @@ export class LumindClient {
   private cost: CostModel;
   private embedding: EmbeddingProvider;
   private tokenizer: Tokenizer;
+  private contradictionJudge: ContradictionJudge | undefined;
+  private judgeLimits: Required<ContradictionJudgeLimits>;
   private packCounter = 0;
 
   constructor(options: CreateLumindOptions) {
@@ -293,6 +312,22 @@ export class LumindClient {
     });
     const envTokenizer = process.env.LUMIND_TOKENIZER as TokenizerChoice | undefined;
     this.tokenizer = resolveTokenizer(options.tokenizer ?? envTokenizer ?? undefined);
+
+    if (options.contradictionJudge !== undefined && typeof options.contradictionJudge !== "function") {
+      throw new LumindError("invalid_request", "createLumind: contradictionJudge must be a function");
+    }
+    this.contradictionJudge = options.contradictionJudge;
+    const limits = options.judgeLimits ?? {};
+    for (const key of ["maxPerWrite", "maxPerDay"] as const) {
+      const value = limits[key];
+      if (value !== undefined && (!Number.isInteger(value) || value < 0)) {
+        throw new LumindError("invalid_request", `createLumind: judgeLimits.${key} must be a non-negative integer`);
+      }
+    }
+    this.judgeLimits = {
+      maxPerWrite: limits.maxPerWrite ?? 1,
+      maxPerDay: limits.maxPerDay ?? 100,
+    };
   }
 
   private now(): string {
@@ -413,6 +448,17 @@ export class LumindClient {
       `INSERT INTO policy_decisions (memory_id, policy, decision, reason, actor, at) VALUES (?, ?, ?, ?, ?, ?)`,
     );
     for (const d of decisions) stmt.run(memoryIdValue, d.policy, d.decision, d.reason, "sdk", at);
+  }
+
+  // Successful judge calls today, counted from the ledger so the per-day cap
+  // survives restarts. Skipped/failed consultations are recorded under their
+  // own events and do not count.
+  private countJudgeCallsToday(at: string): number {
+    return countBy(
+      this.db,
+      "SELECT COUNT(*) AS n FROM ledger_events WHERE event = 'memory.contradiction_judged' AND substr(at, 1, 10) = ?",
+      at.slice(0, 10),
+    );
   }
 
   private touch(ids: string[], at: string): void {
@@ -598,6 +644,12 @@ export class LumindClient {
     if (!input || typeof input.content !== "string" || input.content.trim().length === 0) {
       throw new LumindError("invalid_request", "remember: content must be a non-empty string");
     }
+    if (opts.contradiction === "judge" && !this.contradictionJudge) {
+      throw new LumindError(
+        "invalid_request",
+        "remember: contradiction \"judge\" requested but no contradictionJudge was configured in createLumind",
+      );
+    }
     const scope = input.scope ?? {};
     const outcome = evaluateWritePolicy(input, this.policy, now, this.tokenizer);
     if (!outcome.allowed) {
@@ -629,8 +681,16 @@ export class LumindClient {
     // Compare against recent active memories in the same scope. Never mutate them.
     const peers = this.activeMemories(scope).slice(0, 200);
     let bestDup: { memory: Memory; method: string; score: number; reason: string } | null = null;
-    const contradictions: ContradictionCandidate[] = [];
+    let contradictions: ContradictionCandidate[] = [];
     let contradictionScore = 0;
+    // One entry per rules candidate the judge path touched (judged, skipped or
+    // failed-closed); replayed into the ledger inside the write transaction.
+    const judgeEvents: {
+      candidate: ContradictionCandidate;
+      status: "judged" | "skipped_budget" | "failed_closed";
+      verdict?: { contradicts: boolean; kind: string | null; confidence: number | null; reason: string | null };
+      limit?: "per-write" | "per-day";
+    }[] = [];
 
     // One embedding batch for the new content and its peers; the same vectors
     // feed dedupe, the contradiction gate and the stored projection.
@@ -672,6 +732,76 @@ export class LumindClient {
           });
         }
       }
+    }
+
+    // Optional judge pass (CORE-3): rules already ran as the prefilter, so the
+    // judge only sees flagged candidates. Active when a judge was configured
+    // and this write did not opt out with "flag"/"off". The judge can clear or
+    // confirm a candidate; it can never invalidate anything. Over the caps, or
+    // on a throwing/malformed judge, the rules candidate is kept (fail-closed)
+    // and the skip/failure is recorded in the ledger.
+    if (this.contradictionJudge && opts.contradiction !== "flag" && opts.contradiction !== "off" && contradictions.length > 0) {
+      const judge = this.contradictionJudge;
+      const callsToday = this.countJudgeCallsToday(now);
+      let callsThisWrite = 0;
+      const kept: ContradictionCandidate[] = [];
+      for (const candidate of contradictions) {
+        if (callsThisWrite >= this.judgeLimits.maxPerWrite || callsToday + callsThisWrite >= this.judgeLimits.maxPerDay) {
+          judgeEvents.push({
+            candidate,
+            status: "skipped_budget",
+            limit: callsThisWrite >= this.judgeLimits.maxPerWrite ? "per-write" : "per-day",
+          });
+          kept.push(candidate);
+          continue;
+        }
+        const peer = peers.find((p) => p.id === candidate.memoryId);
+        const existingContent = peer?.content ?? this.getMemory(candidate.memoryId)?.content ?? "";
+        let verdict: { contradicts: boolean; kind?: unknown; confidence?: unknown; reason?: unknown };
+        try {
+          const raw = await judge({
+            newerContent: outcome.content,
+            existingContent,
+            existingMemoryId: candidate.memoryId,
+            ruleKind: candidate.kind,
+            ruleConfidence: candidate.confidence,
+            ruleReason: candidate.reason,
+          });
+          if (!raw || typeof raw !== "object" || typeof (raw as { contradicts?: unknown }).contradicts !== "boolean") {
+            throw new Error("malformed judge verdict");
+          }
+          verdict = raw as typeof verdict;
+        } catch {
+          judgeEvents.push({ candidate, status: "failed_closed" });
+          kept.push(candidate);
+          continue;
+        }
+        callsThisWrite += 1;
+        judgeEvents.push({
+          candidate,
+          status: "judged",
+          verdict: {
+            contradicts: verdict.contradicts,
+            kind: verdict.kind === "update" || verdict.kind === "contradiction" ? verdict.kind : null,
+            confidence:
+              typeof verdict.confidence === "number" && Number.isFinite(verdict.confidence) ? verdict.confidence : null,
+            reason: typeof verdict.reason === "string" ? verdict.reason : null,
+          },
+        });
+        if (!verdict.contradicts) continue;
+        kept.push({
+          ...candidate,
+          kind: verdict.kind === "update" || verdict.kind === "contradiction" ? verdict.kind : candidate.kind,
+          confidence:
+            typeof verdict.confidence === "number" && Number.isFinite(verdict.confidence)
+              ? round(clamp01(verdict.confidence), 3)
+              : candidate.confidence,
+          reason: `judge: ${typeof verdict.reason === "string" && verdict.reason.trim().length > 0 ? verdict.reason.trim() : candidate.reason}`,
+          source: "judge",
+        });
+      }
+      contradictions = kept;
+      contradictionScore = kept.reduce((max, c) => Math.max(max, c.confidence), 0);
     }
 
     const piiScore = scanPii(input.content).length > 0 ? 1 : 0;
@@ -774,12 +904,30 @@ export class LumindClient {
             memoryId: c.memoryId,
             relatedId: c.newerId,
             kind: "contradiction",
-            reason: `${c.kind} candidate (${c.confidence.toFixed(2)}, heuristic): ${c.reason}`,
+            reason:
+              c.source === "judge"
+                ? `${c.kind} candidate (${c.confidence.toFixed(2)}, judge): ${c.reason}`
+                : `${c.kind} candidate (${c.confidence.toFixed(2)}, heuristic): ${c.reason}`,
             proposedAction: "supersede",
             at: now,
           }),
         );
-        this.append("memory", c.memoryId, "memory.contradiction_flagged", { by: c.newerId, kind: c.kind, confidence: c.confidence }, now);
+        this.append("memory", c.memoryId, "memory.contradiction_flagged", { by: c.newerId, kind: c.kind, confidence: c.confidence, source: c.source ?? "rules" }, now);
+      }
+      for (const je of judgeEvents) {
+        const event =
+          je.status === "judged"
+            ? "memory.contradiction_judged"
+            : je.status === "skipped_budget"
+              ? "memory.contradiction_judge_skipped"
+              : "memory.contradiction_judge_failed";
+        this.append("memory", je.candidate.memoryId, event, {
+          by: je.candidate.newerId,
+          source: "judge",
+          ...(je.verdict ? { verdict: je.verdict } : {}),
+          ...(je.limit ? { limit: je.limit, code: "budget_exceeded" } : {}),
+          ...(je.status === "failed_closed" ? { reason: "judge error or malformed verdict; rules candidate kept" } : {}),
+        }, now);
       }
 
       this.append("memory", id, "memory.remembered", {
@@ -1141,6 +1289,30 @@ export class LumindClient {
     return rows.map((r) => this.reviewRow(r));
   }
 
+  // Replace one memory's content with its redacted form: bump the version,
+  // drop the now-stale embedding, record a version row and a ledger event.
+  // Sensitivity returns to "normal" only when no PII spans remain.
+  private redactMemoryContent(
+    target: Memory,
+    redactedText: string,
+    matches: PiiMatch[],
+    reason: string,
+    changedBy: string,
+    at: string,
+  ): Memory {
+    const newHash = contentHash(redactedText);
+    const sensitivity = scanPii(redactedText).length > 0 ? target.sensitivity : "normal";
+    this.db
+      .prepare("UPDATE memories SET content = ?, content_hash = ?, version = version + 1, sensitivity = ? WHERE id = ?")
+      .run(redactedText, newHash, sensitivity, target.id);
+    // The old vector no longer matches the content; the next read re-embeds.
+    this.db.prepare("DELETE FROM memory_embeddings WHERE memory_id = ?").run(target.id);
+    const updated = this.getMemoryOrThrow(target.id);
+    this.insertVersion(updated, changedBy, `redacted ${matches.length} PII span(s)`, at);
+    this.append("memory", target.id, "memory.redacted", { spans: matches.map((m) => m.type), reason }, at);
+    return updated;
+  }
+
   /**
    * Resolve a review item: keep both, forget the reviewed memory, supersede it
    * with the related newer memory, or redact PII. The decision is recorded.
@@ -1171,15 +1343,7 @@ export class LumindClient {
     } else if (action === "redact") {
       const target = this.getMemoryOrThrow(review.memoryId);
       const redacted = redactPii(target.content);
-      const newHash = contentHash(redacted.text);
-      this.db
-        .prepare("UPDATE memories SET content = ?, content_hash = ?, version = version + 1, sensitivity = 'normal' WHERE id = ?")
-        .run(redacted.text, newHash, target.id);
-      // The old vector no longer matches the content; the next read re-embeds.
-      this.db.prepare("DELETE FROM memory_embeddings WHERE memory_id = ?").run(target.id);
-      const updated = this.getMemoryOrThrow(target.id);
-      this.insertVersion(updated, "review", `redacted ${redacted.matches.length} PII span(s)`, now);
-      this.append("memory", target.id, "memory.redacted", { spans: redacted.matches.map((m) => m.type), reason }, now);
+      this.redactMemoryContent(target, redacted.text, redacted.matches, reason, "review", now);
       resolution = `redacted ${redacted.matches.length} span(s)`;
     } else {
       throw new LumindError("invalid_request", `unknown review action ${String(action)}`);
@@ -1227,6 +1391,126 @@ export class LumindClient {
       halfLifeDays: opts.halfLifeDays,
       tokenizer: this.tokenizer,
     });
+  }
+
+  // ---------------------------------------------------------- promised surface
+
+  /** Fetch one memory by id (any status). Throws not_found when missing. */
+  async get(id: string): Promise<Memory> {
+    if (typeof id !== "string" || id.length === 0) {
+      throw new LumindError("invalid_request", "get: id must be a non-empty string");
+    }
+    return this.getMemoryOrThrow(id);
+  }
+
+  /** The version chain of one memory, oldest first. Throws not_found when missing. */
+  async history(id: string): Promise<MemoryVersion[]> {
+    this.getMemoryOrThrow(id);
+    const rows = this.db
+      .prepare("SELECT * FROM memory_versions WHERE memory_id = ? ORDER BY version ASC, id ASC")
+      .all(id) as { version: number; content: string; content_hash: string; changed_by: string; reason: string; created_at: string }[];
+    return rows.map((v) => ({
+      version: v.version,
+      content: v.content,
+      contentHash: v.content_hash,
+      changedBy: v.changed_by,
+      reason: v.reason,
+      createdAt: v.created_at,
+    }));
+  }
+
+  /**
+   * Redact PII spans from one memory's content (optionally only the given
+   * span types, e.g. ["email", "phone"]). The change is versioned and
+   * ledgered; a no-op when nothing matches. Returns the updated memory.
+   */
+  async redact(id: string, fields?: string[], opts: { reason?: string } = {}): Promise<Memory> {
+    if (typeof id !== "string" || id.length === 0) {
+      throw new LumindError("invalid_request", "redact: id must be a non-empty string");
+    }
+    if (fields !== undefined && (!Array.isArray(fields) || fields.some((f) => typeof f !== "string" || f.length === 0))) {
+      throw new LumindError("invalid_request", "redact: fields must be an array of non-empty strings");
+    }
+    const target = this.getMemoryOrThrow(id);
+    if (target.status === "forgotten") {
+      throw new LumindError("conflict", `memory ${id} is forgotten and has no content to redact`, { details: { id } });
+    }
+    const wanted = fields?.map((f) => f.toLowerCase());
+    const matches = scanPii(target.content).filter((m) => !wanted || wanted.includes(m.type.toLowerCase()));
+    if (matches.length === 0) return target;
+    let redactedText = "";
+    let cursor = 0;
+    for (const m of matches) {
+      redactedText += target.content.slice(cursor, m.start) + `[redacted:${m.type}]`;
+      cursor = m.end;
+    }
+    redactedText += target.content.slice(cursor);
+    const reason = opts.reason ?? "redact() requested";
+    const updated = inTransaction(this.db, () =>
+      this.redactMemoryContent(target, redactedText, matches, reason, "sdk", this.now()),
+    );
+    await this.adapterWrite(updated);
+    return updated;
+  }
+
+  /**
+   * Health snapshot for a scope (or everything): totals by status, open
+   * duplicate/contradiction review counts, memories still flagged sensitive,
+   * and a score defined as the mean quality score of the scoped memories
+   * (1 when there are none).
+   */
+  health(scope?: Scope): HealthReport {
+    const rows = this.db.prepare("SELECT * FROM memories").all() as MemoryRow[];
+    const memories = rows.map((r) => this.rowToMemory(r)).filter((m) => scopeMatches(m.scope, scope));
+    const byStatus: Record<string, number> = {};
+    for (const m of memories) byStatus[m.status] = (byStatus[m.status] ?? 0) + 1;
+    const scopedIds = new Set(memories.map((m) => m.id));
+    const openReviews = this.db.prepare("SELECT * FROM reviews WHERE status = 'open'").all() as ReviewRow[];
+    const countOpen = (kind: string) =>
+      openReviews.filter((r) => r.kind === kind && scopedIds.has(r.memory_id)).length;
+    const total = memories.length;
+    const score = total === 0 ? 1 : round(memories.reduce((sum, m) => sum + m.scores.quality, 0) / total, 3);
+    return {
+      total,
+      byStatus,
+      duplicates: countOpen("duplicate"),
+      contradictions: countOpen("contradiction"),
+      pii: memories.filter((m) => m.sensitivity === "pii").length,
+      score,
+    };
+  }
+
+  /**
+   * Stream the whole ledger as JSONL: one JSON-encoded ledger event per
+   * yielded string, in insertion order. Data is never locked in - this is
+   * the exit path. (Named export() like the adapters; here it yields ledger
+   * events, not memories.)
+   */
+  async *export(opts: ExportOptions = {}): AsyncGenerator<string> {
+    if (opts.format !== undefined && opts.format !== "jsonl") {
+      throw new LumindError("invalid_request", `export: unsupported format ${String(opts.format)} (only "jsonl")`);
+    }
+    const batch = 500;
+    let afterId = 0;
+    for (;;) {
+      const rows = this.db
+        .prepare("SELECT * FROM ledger_events WHERE id > ? ORDER BY id ASC LIMIT ?")
+        .all(afterId, batch) as { id: number; entity: string; entity_id: string; event: string; payload_json: string; actor: string; at: string }[];
+      if (rows.length === 0) return;
+      for (const r of rows) {
+        afterId = r.id;
+        yield JSON.stringify({
+          id: r.id,
+          entity: r.entity,
+          entityId: r.entity_id,
+          event: r.event,
+          payload: fromJson<unknown>(r.payload_json, {}),
+          actor: r.actor,
+          at: r.at,
+        });
+      }
+      if (rows.length < batch) return;
+    }
   }
 
   /** Close the underlying SQLite connection. */

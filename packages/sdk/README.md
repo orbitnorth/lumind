@@ -65,7 +65,10 @@ npx lumind-mcp --db ./memory.db
 - Quota-first, placement-aware context packer with a manifest for every read
 - Utility-based retention simulation
 - In-memory and SQLite adapters
-- MCP server: `memory_remember`, `memory_recall`, `memory_pack`, `memory_forget`, `memory_inspect`
+- SDK surface: `get`, `history`, `redact`, `health`, and a JSONL ledger `export` (data is never locked in)
+- Optional injected contradiction judge (`contradictionJudge`): review-only, rules prefilter first
+- Versioned ledger schema (0.1.0 databases upgrade in place with a backup copy)
+- MCP server: `memory_remember`, `memory_recall`, `memory_pack`, `memory_forget`, `memory_inspect`, `memory_review_list`, `memory_review_resolve`, `memory_health`, `memory_simulate_retention`, `memory_ledger`, plus prompts and resources
 
 The ledger is the source of truth. Nothing destructive happens without an explicit call.
 

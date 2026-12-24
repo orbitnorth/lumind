@@ -17,13 +17,17 @@ type RpcMessage = {
     protocolVersion?: string;
     serverInfo?: { name: string; version: string };
     tools?: { name: string }[];
+    prompts?: { name: string }[];
+    messages?: { role: string; content: { type: string; text: string } }[];
+    resources?: { uri: string }[];
+    contents?: { uri: string; text: string }[];
     content?: { type: string; text: string }[];
     isError?: boolean;
   };
   error?: { code: number; message: string };
 };
 
-test("mcp: stdio JSON-RPC round trip with all five memory tools", { timeout: 30_000 }, async () => {
+test("mcp: stdio JSON-RPC round trip with tools, prompts and resources", { timeout: 30_000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "lumind-mcp-test-"));
   const child = spawn(process.execPath, [serverPath], {
     stdio: ["pipe", "pipe", "pipe"],
@@ -87,7 +91,18 @@ test("mcp: stdio JSON-RPC round trip with all five memory tools", { timeout: 30_
     const list = await request("tools/list");
     assert.deepEqual(
       list.result?.tools?.map((t) => t.name).sort(),
-      ["memory_forget", "memory_inspect", "memory_pack", "memory_recall", "memory_remember"],
+      [
+        "memory_forget",
+        "memory_health",
+        "memory_inspect",
+        "memory_ledger",
+        "memory_pack",
+        "memory_recall",
+        "memory_remember",
+        "memory_review_list",
+        "memory_review_resolve",
+        "memory_simulate_retention",
+      ],
     );
 
     const remembered = await request("tools/call", {
@@ -116,6 +131,74 @@ test("mcp: stdio JSON-RPC round trip with all five memory tools", { timeout: 30_
     assert.ok(pack.context.includes("Tuesdays"));
     assert.ok(pack.manifest.used <= pack.manifest.budget);
 
+    // Review queue over MCP: create a contradiction, list + resolve it, and
+    // read health/ledger without leaving the protocol.
+    await request("tools/call", {
+      name: "memory_remember",
+      arguments: { content: "Service timeout is 30 seconds.", scope: { agentId: "ops" } },
+    });
+    await request("tools/call", {
+      name: "memory_remember",
+      arguments: { content: "Service timeout is 5 seconds.", scope: { agentId: "ops" } },
+    });
+    const reviewsCall = await request("tools/call", {
+      name: "memory_review_list",
+      arguments: { status: "open" },
+    });
+    const reviews = JSON.parse(reviewsCall.result?.content?.[0]?.text ?? "[]") as { id: string; kind: string }[];
+    const contradictionReview = reviews.find((r) => r.kind === "contradiction");
+    assert.ok(contradictionReview, "expected an open contradiction review over MCP");
+
+    const resolved = await request("tools/call", {
+      name: "memory_review_resolve",
+      arguments: { reviewId: contradictionReview.id, action: "supersede", reason: "mcp test: newer timeout wins" },
+    });
+    assert.equal(resolved.result?.isError, undefined);
+    const resolvedMemory = JSON.parse(resolved.result?.content?.[0]?.text ?? "{}") as { status: string };
+    assert.equal(resolvedMemory.status, "superseded");
+
+    const resolveNoReason = await request("tools/call", {
+      name: "memory_review_resolve",
+      arguments: { reviewId: contradictionReview.id, action: "keep" },
+    });
+    assert.equal(resolveNoReason.result?.isError, true);
+    assert.match(resolveNoReason.result?.content?.[0]?.text ?? "", /reason/);
+
+    const healthCall = await request("tools/call", { name: "memory_health", arguments: { scope: { agentId: "ops" } } });
+    const health = JSON.parse(healthCall.result?.content?.[0]?.text ?? "{}") as { total: number };
+    // ops scope: the deploy memory from earlier in this test plus both timeouts.
+    assert.equal(health.total, 3);
+
+    const ledgerCall = await request("tools/call", { name: "memory_ledger", arguments: { limit: 5 } });
+    const ledgerEvents = JSON.parse(ledgerCall.result?.content?.[0]?.text ?? "[]") as { event: string }[];
+    assert.ok(ledgerEvents.length > 0 && ledgerEvents.some((e) => e.event === "memory.remembered"));
+
+    const retentionCall = await request("tools/call", {
+      name: "memory_simulate_retention",
+      arguments: { capacity: 1, policy: "utility" },
+    });
+    assert.equal(retentionCall.result?.isError, undefined);
+
+    const promptsList = await request("prompts/list");
+    assert.deepEqual(
+      promptsList.result?.prompts?.map((p) => p.name).sort(),
+      ["memory_pack", "memory_review"],
+    );
+    const promptGet = await request("prompts/get", {
+      name: "memory_pack",
+      arguments: { query: "deploy schedule", budgetTokens: "200" },
+    });
+    assert.match(promptGet.result?.messages?.[0]?.content?.text ?? "", /deploy schedule/);
+
+    const resourcesList = await request("resources/list");
+    assert.deepEqual(
+      resourcesList.result?.resources?.map((r) => r.uri).sort(),
+      ["lumind://health", "lumind://ledger"],
+    );
+    const ledgerResource = await request("resources/read", { uri: "lumind://ledger" });
+    const ledgerText = ledgerResource.result?.contents?.[0]?.text ?? "";
+    assert.ok(ledgerText.includes("memory.remembered"));
+
     const inspected = await request("tools/call", { name: "memory_inspect", arguments: { id: memory.memory.id } });
     const report = JSON.parse(inspected.result?.content?.[0]?.text ?? "{}") as { memory: { id: string }; versions: unknown[] };
     assert.equal(report.memory.id, memory.memory.id);
@@ -131,7 +214,9 @@ test("mcp: stdio JSON-RPC round trip with all five memory tools", { timeout: 30_
       name: "memory_recall",
       arguments: { query: "deploy schedule", scope: { agentId: "ops" } },
     });
-    assert.deepEqual(JSON.parse(after.result?.content?.[0]?.text ?? "[]"), []);
+    // The forgotten deploy memory is gone; other ops memories may still rank.
+    const afterHits = JSON.parse(after.result?.content?.[0]?.text ?? "[]") as { memory: { content: string } }[];
+    assert.ok(!afterHits.some((h) => h.memory.content.includes("Tuesdays")));
 
     const bad = await request("tools/call", { name: "memory_inspect", arguments: { id: "mem_missing" } });
     assert.equal(bad.result?.isError, true);

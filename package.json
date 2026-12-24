@@ -15,6 +15,7 @@
     "exp:contradiction": "node experiments/e4-contradiction.ts",
     "exp:packing": "node experiments/e5-context-packing.ts",
     "exp:cost": "node experiments/e6-cost-breakeven.ts",
+    "eval": "node evals/run.ts",
     "test": "node --env-file=tests/test.env --test \"tests/**/*.test.ts\"",
     "build": "pnpm --filter ./packages/sdk build",
     "example:support": "node examples/support-agent/index.ts",
