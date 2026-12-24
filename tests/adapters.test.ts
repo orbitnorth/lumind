@@ -27,6 +27,56 @@ runAdapterContractTests("sqlite", async () => {
   };
 });
 
+// pgvector (ADP-1): same contract suite, against a real Postgres when
+// LUMIND_TEST_PGVECTOR_URL is set (see docker-compose.pgvector.yml). Each
+// factory call gets a fresh table so export counts stay isolated.
+const pgvectorUrl = process.env.LUMIND_TEST_PGVECTOR_URL;
+if (pgvectorUrl) {
+  runAdapterContractTests("pgvector", async () => {
+    const [{ createPgvectorAdapter }, pg] = await Promise.all([
+      import("../packages/adapters/src/pgvector.ts"),
+      import("pg"),
+    ]);
+    const table = `lumind_contract_${Math.random().toString(36).slice(2, 10)}`;
+    const adapter = createPgvectorAdapter({ connectionString: pgvectorUrl, table });
+    return {
+      adapter,
+      cleanup: async () => {
+        await adapter.close();
+        const pool = new pg.Pool({ connectionString: pgvectorUrl });
+        try {
+          await pool.query(`DROP TABLE IF EXISTS "${table}"`);
+        } finally {
+          await pool.end();
+        }
+      },
+    };
+  });
+} else {
+  test("adapter contract (pgvector): skipped without LUMIND_TEST_PGVECTOR_URL", { skip: "set LUMIND_TEST_PGVECTOR_URL and start docker-compose.pgvector.yml" }, () => {});
+}
+
+test("pgvector adapter: constructor validates options without connecting", async () => {
+  const { createPgvectorAdapter } = await import("../packages/adapters/src/pgvector.ts");
+  assert.throws(
+    () => createPgvectorAdapter({ connectionString: "" }),
+    (err: unknown) => err instanceof LumindError && err.code === "invalid_request",
+  );
+  assert.throws(
+    () => createPgvectorAdapter({ connectionString: "postgres://x/y", table: "bad; DROP TABLE x" }),
+    (err: unknown) => err instanceof LumindError && err.code === "invalid_request",
+  );
+  const adapter = createPgvectorAdapter({ connectionString: "postgres://lumind:lumind@localhost:5433/lumind_test" });
+  assert.deepEqual(adapter.capabilities, {
+    temporalValidity: true,
+    metadataFilters: true,
+    transactions: true,
+    vectorSearch: true,
+    export: true,
+  });
+  await adapter.close();
+});
+
 // A keyword embedder with an obvious geometry: "deploy" texts near [1,0],
 // everything else near [0,1]. Proves adapters search with the injected
 // embedder instead of silently falling back to the hash stand-in.

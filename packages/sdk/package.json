@@ -46,6 +46,10 @@
       "types": "./dist/adapters/src/sqlite.d.ts",
       "import": "./dist/adapters/src/sqlite.js"
     },
+    "./adapters/pgvector": {
+      "types": "./dist/adapters/src/pgvector.d.ts",
+      "import": "./dist/adapters/src/pgvector.js"
+    },
     "./mcp": {
       "types": "./dist/mcp/src/server.d.ts",
       "import": "./dist/mcp/src/server.js"
@@ -73,10 +77,14 @@
     "gpt-tokenizer": "^4.1.2"
   },
   "peerDependencies": {
-    "@huggingface/transformers": "^4.3.2"
+    "@huggingface/transformers": "^4.3.2",
+    "pg": "^8.0.0"
   },
   "peerDependenciesMeta": {
     "@huggingface/transformers": {
+      "optional": true
+    },
+    "pg": {
       "optional": true
     }
   }
