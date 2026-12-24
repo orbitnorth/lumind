@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/lumind"><img alt="npm" src="https://img.shields.io/npm/v/lumind?color=7c6cf0" /></a>
-  <a href="#tests"><img alt="tests" src="https://img.shields.io/badge/tests-57%20passing-brightgreen" /></a>
+  <a href="#tests"><img alt="tests" src="https://img.shields.io/badge/tests-61%20passing-brightgreen" /></a>
   <a href="#license-and-open-core"><img alt="license" src="https://img.shields.io/badge/license-Apache--2.0-blue" /></a>
   <a href="#quickstart"><img alt="node" src="https://img.shields.io/badge/node-%3E%3D24-informational" /></a>
   <a href="#mcp-server"><img alt="MCP" src="https://img.shields.io/badge/MCP-stdio-7c6cf0" /></a>
@@ -34,7 +34,7 @@ top of it; nothing destructive happens without an explicit call.
 ```bash
 pnpm install          # once: tokenizer + embedding deps
 pnpm model:fetch      # optional: cache the local MiniLM embedder (~24 MB)
-pnpm test             # 58 tests (1 pgvector suite skipped without a test DB)
+pnpm test             # 62 tests (1 pgvector suite skipped without a test DB)
 pnpm inspector        # memory inspector at http://localhost:3001
 pnpm example:support  # a support agent end to end
 ```
@@ -365,9 +365,9 @@ pnpm test        # node --test "tests/**/*.test.ts"
 Measured result on Node 26.5.0:
 
 ```text
-ℹ tests 58
+ℹ tests 62
 ℹ suites 0
-ℹ pass 57
+ℹ pass 61
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 1
@@ -402,8 +402,13 @@ is cached.
   economics can invert per configuration.
 - `hybrid: "auto"` uses a score floor to decide between BM25, vector and RRF - a heuristic, not a
   per-corpus quality evaluation.
-- The SQLite ledger is single-process and its scope filters run in JS; the pgvector adapter pushes
-  search-side scope/kind filters into SQL. Adapters search with an injected embedder when one is
+- The SQLite ledger is single-process (`busy_timeout` set; one writer). Scope filters push down to
+  SQL on normalized columns with per-scope indexes, but ranking still scans the active set in JS
+  (no ANN index in the ledger): `pnpm bench` measures warm pack medians of ~0.2s at 1k memories,
+  ~1.1s at 10k, and ~13s at 100k on this machine (hash embedder, synthetic contents). Writes
+  compare at most `limits.peerCandidates` same-scope peers (default 200; a hit is reported on the
+  result and in the ledger, never silent). The pgvector adapter pushes search-side scope/kind
+  filters and cosine ANN into SQL. Adapters search with an injected embedder when one is
   supplied, otherwise the labelled hashed n-gram stand-in.
 - The MCP server implements only the protocol subset it needs (initialize, ping, tools, prompts,
   resources) and has no auth; it is a local stdio server.
@@ -411,8 +416,9 @@ is cached.
   `createLumind`, per-write `contradiction: "judge"`); Lumind ships no model call for it. It only
   ever clears or confirms a rules-flagged candidate for review - precision against a real model
   has not been measured yet, so the rules default is unchanged.
-- Ledger schema migrations are versioned (`PRAGMA user_version`); opening a 0.1.0 database stamps
-  v1, records one `schema.migrated` event, and leaves a `*.pre-v0-schema-v1.bak` copy beside it.
+- Ledger schema migrations are versioned (`PRAGMA user_version`): opening a 0.1.0 database stamps
+  v1 then v2 (normalized scope columns + indexes), records one `schema.migrated` event per applied
+  migration, and leaves a `*.pre-v0-schema-v2.bak` copy beside it.
 - The web inspector is a local single-user tool: no auth, no multi-tenant isolation beyond scopes,
   no review-resolution buttons outside the scenarios, and its demo SQLite file persists between
   runs (delete `apps/inspector/.data/demo.db` to reseed). Routing is client-side hash routing on one

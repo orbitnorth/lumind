@@ -23,6 +23,7 @@ export type LedgerEvent = {
 const PRAGMAS = `
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
+PRAGMA busy_timeout = 5000;
 `;
 
 // The baseline schema is exactly what 0.1.0 created (all CREATE ... IF NOT
@@ -157,7 +158,7 @@ CREATE INDEX IF NOT EXISTS idx_ledger_entity ON ledger_events(entity, entity_id)
 // non-empty file on disk, a `VACUUM INTO` backup copy is written next to it
 // (`<db>.pre-v<from>-schema-v<to>.bak`, numbered if one already exists).
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export type SchemaMigration = {
   version: number;
@@ -165,11 +166,50 @@ export type SchemaMigration = {
   up: (db: DatabaseSync) => void;
 };
 
+// Normalized scope columns (CORE-2): scope filtering pushes down to SQL on
+// these, instead of filtering scope_json in JavaScript. Values are extracted
+// from scope_json at migration time and maintained by the SDK write path.
+const SCOPE_COLUMNS = [
+  ["scope_user_id", "userId"],
+  ["scope_agent_id", "agentId"],
+  ["scope_session_id", "sessionId"],
+  ["scope_org_id", "orgId"],
+  ["scope_namespace", "namespace"],
+] as const;
+
 export const MIGRATIONS: SchemaMigration[] = [
   {
     version: 1,
     name: "baseline-0.1.0-schema",
     up: (db) => db.exec(SCHEMA),
+  },
+  {
+    version: 2,
+    name: "normalized-scope-columns",
+    up: (db) => {
+      const existing = new Set(
+        (db.prepare("PRAGMA table_info(memories)").all() as { name: string }[]).map((c) => c.name),
+      );
+      for (const [column] of SCOPE_COLUMNS) {
+        if (!existing.has(column)) db.exec(`ALTER TABLE memories ADD COLUMN ${column} TEXT`);
+      }
+      const rows = db.prepare("SELECT id, scope_json FROM memories").all() as { id: string; scope_json: string }[];
+      const update = db.prepare(
+        `UPDATE memories SET ${SCOPE_COLUMNS.map(([column]) => `${column} = ?`).join(", ")} WHERE id = ?`,
+      );
+      for (const row of rows) {
+        const scope = fromJson<Record<string, unknown>>(row.scope_json, {});
+        update.run(...SCOPE_COLUMNS.map(([, key]) => (typeof scope[key] === "string" ? scope[key] : null)), row.id);
+      }
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_memories_scope_user ON memories(scope_user_id, status, expired_at);
+        CREATE INDEX IF NOT EXISTS idx_memories_scope_agent ON memories(scope_agent_id, status, expired_at);
+        CREATE INDEX IF NOT EXISTS idx_memories_scope_session ON memories(scope_session_id, status, expired_at);
+        CREATE INDEX IF NOT EXISTS idx_memories_scope_org ON memories(scope_org_id, status, expired_at);
+        CREATE INDEX IF NOT EXISTS idx_memories_scope_namespace ON memories(scope_namespace, status, expired_at);
+        CREATE INDEX IF NOT EXISTS idx_memories_created ON memories(created_at DESC, id DESC);
+      `);
+    },
   },
 ];
 

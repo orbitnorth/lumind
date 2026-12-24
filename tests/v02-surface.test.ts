@@ -11,6 +11,19 @@ import { fixedClock } from "./helpers.ts";
 
 const evalRunner = fileURLToPath(new URL("../evals/run.ts", import.meta.url));
 
+// Windows can hold WAL/backup files briefly after close; retry briefly
+// instead of failing the test in cleanup.
+function cleanupDir(dir: string): void {
+  for (let i = 0; i < 15; i++) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+    }
+  }
+}
+
 test("migrations: a 0.1.0 database (user_version 0) upgrades in place, keeps data, backs up, stays idempotent", async () => {
   const dir = mkdtempSync(join(tmpdir(), "lumind-migration-test-"));
   const dbPath = join(dir, "memory.db");
@@ -33,11 +46,12 @@ test("migrations: a 0.1.0 database (user_version 0) upgrades in place, keeps dat
     const lines: Record<string, unknown>[] = [];
     for await (const line of v2.export()) lines.push(JSON.parse(line) as Record<string, unknown>);
     const migrations = lines.filter((e) => e.event === "schema.migrated");
-    assert.equal(migrations.length, 1);
-    assert.deepEqual(migrations[0]?.payload, { from: 0, to: 1, name: "baseline-0.1.0-schema" });
+    assert.equal(migrations.length, 2, "v1 baseline stamp plus v2 normalized scope columns");
+    assert.ok(migrations.some((e) => (e.payload as { name?: string }).name === "baseline-0.1.0-schema"));
+    assert.ok(migrations.some((e) => (e.payload as { name?: string; to?: number }).name === "normalized-scope-columns" && (e.payload as { to?: number }).to === 2));
 
     v2.close();
-    const backups = existsSync(`${dbPath}.pre-v0-schema-v1.bak`);
+    const backups = existsSync(`${dbPath}.pre-v0-schema-v2.bak`);
     assert.equal(backups, true, "a pre-migration backup copy exists next to the database");
 
     // Reopening a current database applies nothing and writes no new event.
@@ -46,10 +60,10 @@ test("migrations: a 0.1.0 database (user_version 0) upgrades in place, keeps dat
     for await (const line of v3.export()) {
       if ((JSON.parse(line) as { event: string }).event === "schema.migrated") count++;
     }
-    assert.equal(count, 1);
+    assert.equal(count, 2);
     v3.close();
   } finally {
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    cleanupDir(dir);
   }
 });
 

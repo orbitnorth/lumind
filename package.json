@@ -23,6 +23,7 @@
     "example:research": "node examples/research-agent/index.ts",
     "mcp": "node packages/mcp/src/server.ts",
     "model:fetch": "node scripts/fetch-embedding-model.mjs",
+    "bench": "node scripts/bench.ts",
     "inspector": "node apps/inspector/server.ts",
     "typecheck": "tsc --noEmit"
   },

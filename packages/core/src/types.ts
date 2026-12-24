@@ -131,6 +131,10 @@ export type RememberResult = {
   duplicateOf: string | null;
   contradictions: ContradictionCandidate[];
   reviewItems: ReviewItem[];
+  /** True when same-scope peers exceeded the configured comparison cap (CORE-2). */
+  peerCapHit?: boolean;
+  /** How many peers dedupe/contradiction actually compared against. */
+  peersCompared?: number;
 };
 
 export type RecallHit = {

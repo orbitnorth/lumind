@@ -115,6 +115,12 @@ export type CreateLumindOptions = {
   modelCacheDir?: string;
   contradictionJudge?: ContradictionJudge;
   judgeLimits?: ContradictionJudgeLimits;
+  /**
+   * Local bounds. `peerCandidates` caps how many same-scope active memories
+   * the write path compares for dedupe/contradiction (default 200); reaching
+   * the cap is reported on the result (`peerCapHit`) and in the ledger.
+   */
+  limits?: { peerCandidates?: number };
 };
 
 export type ExportOptions = {
@@ -291,6 +297,7 @@ export class LumindClient {
   private tokenizer: Tokenizer;
   private contradictionJudge: ContradictionJudge | undefined;
   private judgeLimits: Required<ContradictionJudgeLimits>;
+  private peerCap: number;
   private packCounter = 0;
 
   constructor(options: CreateLumindOptions) {
@@ -328,6 +335,11 @@ export class LumindClient {
       maxPerWrite: limits.maxPerWrite ?? 1,
       maxPerDay: limits.maxPerDay ?? 100,
     };
+    const peerCandidates = options.limits?.peerCandidates ?? 200;
+    if (!Number.isInteger(peerCandidates) || peerCandidates < 1) {
+      throw new LumindError("invalid_request", "createLumind: limits.peerCandidates must be a positive integer");
+    }
+    this.peerCap = peerCandidates;
   }
 
   private now(): string {
@@ -378,15 +390,38 @@ export class LumindClient {
     return memory;
   }
 
-  // The ledger is the source of truth; scope filtering happens here because the
-  // MVP store is a single local SQLite file. A pgvector adapter would push it down.
+  // Scope push-down (CORE-2): requested scope keys filter on the normalized
+  // columns maintained beside scope_json (migration v2), so the index does
+  // the work. scope_json remains authoritative; scopeMatches stays as a
+  // cheap guard on the reduced set.
+  private scopeWhere(scope?: Scope): { clauses: string[]; params: string[] } {
+    const columns: [keyof Scope, string][] = [
+      ["userId", "scope_user_id"],
+      ["agentId", "scope_agent_id"],
+      ["sessionId", "scope_session_id"],
+      ["orgId", "scope_org_id"],
+      ["namespace", "scope_namespace"],
+    ];
+    const clauses: string[] = [];
+    const params: string[] = [];
+    for (const [key, column] of columns) {
+      const value = scope?.[key];
+      if (typeof value === "string" && value.length > 0) {
+        clauses.push(`${column} = ?`);
+        params.push(value);
+      }
+    }
+    return { clauses, params };
+  }
+
   private activeMemories(scope?: Scope): Memory[] {
     const now = this.now();
-    const rows = this.db.prepare("SELECT * FROM memories WHERE status = 'active'").all() as MemoryRow[];
-    return rows
-      .map((r) => this.rowToMemory(r))
-      .filter((m) => scopeMatches(m.scope, scope))
-      .filter((m) => m.expiredAt === null || m.expiredAt > now);
+    const { clauses, params } = this.scopeWhere(scope);
+    const where = ["status = 'active'", "(expired_at IS NULL OR expired_at > ?)", ...clauses].join(" AND ");
+    const rows = this.db
+      .prepare(`SELECT * FROM memories WHERE ${where} ORDER BY created_at ASC, id ASC`)
+      .all(now, ...params) as MemoryRow[];
+    return rows.map((r) => this.rowToMemory(r)).filter((m) => scopeMatches(m.scope, scope));
   }
 
   private reviewRow(row: ReviewRow): ReviewItem {
@@ -672,14 +707,17 @@ export class LumindClient {
     if (dupRow) {
       const existing = this.rowToMemory(dupRow);
       this.append("memory", existing.id, "memory.duplicate_detected", { contentHash: hash, scopeKey: sk, method: "exact" }, now);
-      return { memory: existing, duplicateOf: existing.id, contradictions: [], reviewItems: [] };
+      return { memory: existing, duplicateOf: existing.id, contradictions: [], reviewItems: [], peerCapHit: false, peersCompared: 0 };
     }
 
     const collision = countBy(this.db, "SELECT COUNT(*) AS n FROM memories WHERE content_hash = ? AND scope_key = ?", hash, sk);
     const id = memoryId(hash, scope, now, collision);
 
-    // Compare against recent active memories in the same scope. Never mutate them.
-    const peers = this.activeMemories(scope).slice(0, 200);
+    // Compare against active memories in the same scope, capped. Never mutate them.
+    // Hitting the cap is reported (result + ledger), not silent (CORE-2).
+    const allPeers = this.activeMemories(scope);
+    const peerCapHit = allPeers.length > this.peerCap;
+    const peers = allPeers.slice(0, this.peerCap);
     let bestDup: { memory: Memory; method: string; score: number; reason: string } | null = null;
     let contradictions: ContradictionCandidate[] = [];
     let contradictionScore = 0;
@@ -823,15 +861,21 @@ export class LumindClient {
       this.db
         .prepare(
           `INSERT INTO memories
-           (id, scope_key, scope_json, kind, content, content_hash, source_json, valid_at, invalid_at,
+           (id, scope_key, scope_json, scope_user_id, scope_agent_id, scope_session_id, scope_org_id,
+            scope_namespace, kind, content, content_hash, source_json, valid_at, invalid_at,
             created_at, expired_at, status, sensitivity, importance, metadata_json, scores_json,
             version, last_used_at, use_count, legal_hold)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, 1, NULL, 0, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, 1, NULL, 0, ?)`,
         )
         .run(
           id,
           sk,
           JSON.stringify(scope),
+          scope.userId ?? null,
+          scope.agentId ?? null,
+          scope.sessionId ?? null,
+          scope.orgId ?? null,
+          scope.namespace ?? null,
           input.kind ?? "semantic",
           outcome.content,
           hash,
@@ -939,6 +983,8 @@ export class LumindClient {
         expiresAt: outcome.expiresAt,
         duplicateOf: bestDup?.memory.id ?? null,
         contradictions: contradictions.length,
+        peerCapHit,
+        peersCompared: peers.length,
       }, now);
 
       return { memory, reviewItems };
@@ -951,6 +997,8 @@ export class LumindClient {
       duplicateOf: bestDup ? (bestDup as { memory: Memory }).memory.id : null,
       contradictions,
       reviewItems: result.reviewItems,
+      peerCapHit,
+      peersCompared: peers.length,
     };
   }
 
@@ -969,8 +1017,10 @@ export class LumindClient {
     const now = this.now();
     let memories = this.activeMemories(request.scope);
     if (request.includeNonActive) {
-      const rows = this.db.prepare("SELECT * FROM memories").all() as MemoryRow[];
-      memories = rows.map((r) => this.rowToMemory(r)).filter((m) => scopeMatches(m.scope, request.scope));
+      const { clauses, params } = this.scopeWhere(request.scope);
+      const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+      const rows = this.db.prepare(`SELECT * FROM memories ${where}`).all(...params) as MemoryRow[];
+      memories = rows.map((r) => this.rowToMemory(r));
     }
     if (request.kinds && request.kinds.length > 0) {
       memories = memories.filter((m) => request.kinds?.includes(m.kind));
@@ -1210,15 +1260,18 @@ export class LumindClient {
   async list(filter: { scope?: Scope; status?: MemoryStatus | "all"; limit?: number } = {}): Promise<Memory[]> {
     const limit = Math.max(1, Math.min(1000, Math.floor(filter.limit ?? 200)));
     const status = filter.status ?? "all";
-    const rows = (
-      status === "all"
-        ? this.db.prepare("SELECT * FROM memories ORDER BY created_at DESC, id DESC LIMIT ?").all(limit * 4)
-        : this.db.prepare("SELECT * FROM memories WHERE status = ? ORDER BY created_at DESC, id DESC LIMIT ?").all(status, limit * 4)
-    ) as MemoryRow[];
-    return rows
-      .map((r) => this.rowToMemory(r))
-      .filter((m) => scopeMatches(m.scope, filter.scope))
-      .slice(0, limit);
+    const { clauses, params } = this.scopeWhere(filter.scope);
+    const conditions: string[] = [...clauses];
+    const values: (string | number)[] = [...params];
+    if (status !== "all") {
+      conditions.unshift("status = ?");
+      values.unshift(status);
+    }
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    const rows = this.db
+      .prepare(`SELECT * FROM memories ${where} ORDER BY created_at DESC, id DESC LIMIT ?`)
+      .all(...values, limit) as MemoryRow[];
+    return rows.map((r) => this.rowToMemory(r));
   }
 
   /**
