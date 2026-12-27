@@ -5,7 +5,7 @@
 // option for short histories - so the manifest always shows the prices and the
 // cache hit assumption it used.
 
-import type { CostModel, Manifest } from "./types.ts";
+import type { CostModel, Manifest, PackedItem, ExcludedItem } from "./types.ts";
 
 export const DEFAULT_COST_MODEL: CostModel = {
   inputPerMTok: 3,
@@ -73,4 +73,37 @@ export function formatManifest(m: Manifest): string[] {
   }
   for (const e of m.excluded) lines.push(`  out ${e.memoryId} [${e.reason}] - ${e.detail}`);
   return lines;
+}
+
+export type ManifestDiff = {
+  a: { requestId: string; query: string; used: number; budget: number; costUsd: number };
+  b: { requestId: string; query: string; used: number; budget: number; costUsd: number };
+  delta: { usedTokens: number; costUsd: number; included: number; excluded: number };
+  added: PackedItem[];
+  removed: PackedItem[];
+  kept: string[];
+  excludedAdded: ExcludedItem[];
+  excludedRemoved: ExcludedItem[];
+};
+
+export function diffManifests(a: Manifest, b: Manifest): ManifestDiff {
+  const aIds = new Set(a.items.map((i) => i.memoryId));
+  const bIds = new Set(b.items.map((i) => i.memoryId));
+  const aEx = new Set(a.excluded.map((e) => `${e.memoryId}:${e.reason}`));
+  const bEx = new Set(b.excluded.map((e) => `${e.memoryId}:${e.reason}`));
+  return {
+    a: { requestId: a.requestId, query: a.query, used: a.used, budget: a.budget, costUsd: a.cost.totalUsd },
+    b: { requestId: b.requestId, query: b.query, used: b.used, budget: b.budget, costUsd: b.cost.totalUsd },
+    delta: {
+      usedTokens: b.used - a.used,
+      costUsd: b.cost.totalUsd - a.cost.totalUsd,
+      included: b.items.length - a.items.length,
+      excluded: b.excluded.length - a.excluded.length,
+    },
+    added: b.items.filter((i) => !aIds.has(i.memoryId)),
+    removed: a.items.filter((i) => !bIds.has(i.memoryId)),
+    kept: a.items.filter((i) => bIds.has(i.memoryId)).map((i) => i.memoryId),
+    excludedAdded: b.excluded.filter((e) => !aEx.has(`${e.memoryId}:${e.reason}`)),
+    excludedRemoved: a.excluded.filter((e) => !bEx.has(`${e.memoryId}:${e.reason}`)),
+  };
 }

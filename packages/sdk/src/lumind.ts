@@ -56,6 +56,7 @@ import type {
   ContradictionJudgeLimits,
   EnforceRetentionOptions,
   EnforceRetentionReport,
+  Manifest,
   CostModel,
   EmbeddingChoice,
   EmbeddingProvider,
@@ -1607,6 +1608,71 @@ export class LumindClient {
       contradictions: countOpen("contradiction"),
       pii: memories.filter((m) => m.sensitivity === "pii").length,
       score,
+    };
+  }
+
+  /** Read a stored pack manifest by request id (from retrieval_events). */
+  async getManifest(requestId: string): Promise<Manifest | null> {
+    if (!requestId) throw new LumindError("invalid_request", "getManifest: requestId is required");
+    const row = this.db
+      .prepare("SELECT manifest_json FROM retrieval_events WHERE id = ?")
+      .get(requestId) as { manifest_json: string } | undefined;
+    if (!row) return null;
+    return fromJson<Manifest | null>(row.manifest_json, null);
+  }
+
+  /** List stored pack manifests, newest first. Each entry includes the manifest. */
+  async listManifests(opts: { limit?: number } = {}): Promise<{ requestId: string; at: string; query: string; budget: number; used: number; costUsd: number; manifest: Manifest }[]> {
+    const limit = Math.max(1, Math.min(opts.limit ?? 50, 500));
+    const rows = this.db
+      .prepare("SELECT id, at, manifest_json FROM retrieval_events ORDER BY at DESC, id DESC LIMIT ?")
+      .all(limit) as { id: string; at: string; manifest_json: string }[];
+    const out: { requestId: string; at: string; query: string; budget: number; used: number; costUsd: number; manifest: Manifest }[] = [];
+    for (const row of rows) {
+      const manifest = fromJson<Manifest | null>(row.manifest_json, null);
+      if (!manifest) continue;
+      out.push({
+        requestId: row.id,
+        at: row.at,
+        query: manifest.query,
+        budget: manifest.budget,
+        used: manifest.used,
+        costUsd: manifest.cost.totalUsd,
+        manifest,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Audit bundle for a scope (or the whole store): health, memories, open
+   * reviews, recent pack manifests, and a ledger tail. A single JSON-serializable
+   * object you can hand to security/review or diff over time.
+   */
+  async auditBundle(opts: { scope?: Scope; limitManifests?: number; limitLedger?: number } = {}): Promise<{
+    exportedAt: string;
+    scope: Scope | null;
+    health: HealthReport;
+    memories: Memory[];
+    reviews: ReviewItem[];
+    manifests: { requestId: string; at: string; query: string; budget: number; used: number; costUsd: number; manifest: Manifest }[];
+    ledger: LedgerEventView[];
+  }> {
+    const scope = opts.scope;
+    const [memories, reviews, manifests, ledger] = await Promise.all([
+      this.list({ scope, status: "all", limit: 5000 }),
+      this.review({ status: "open", limit: 500 }),
+      this.listManifests({ limit: opts.limitManifests ?? 50 }),
+      this.ledger({ limit: opts.limitLedger ?? 500 }),
+    ]);
+    return {
+      exportedAt: this.now(),
+      scope: scope ?? null,
+      health: this.health(scope),
+      memories,
+      reviews,
+      manifests,
+      ledger,
     };
   }
 
