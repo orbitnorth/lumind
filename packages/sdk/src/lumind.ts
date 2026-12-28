@@ -131,6 +131,34 @@ export type ExportOptions = {
   format?: "jsonl";
 };
 
+export type ProjectionDrift = {
+  id: string;
+  reason: "missing_in_adapter" | "forgotten_in_adapter" | "missing_in_ledger" | "status_mismatch" | "content_mismatch";
+  expectedStatus?: string;
+  actualStatus?: string;
+};
+
+export type VerifyProjectionReport = {
+  ok: boolean;
+  scope: Scope | null;
+  sourceMemories: number;
+  adapterMemories: number;
+  missingInAdapter: string[];
+  forgottenInAdapter: string[];
+  missingInLedger: string[];
+  mismatched: ProjectionDrift[];
+};
+
+export type ReindexReport = {
+  dryRun: boolean;
+  scope: Scope | null;
+  scanned: number;
+  written: number;
+  deleted: number;
+  skipped: number;
+  errors: { id: string; op: "write" | "delete"; message: string }[];
+};
+
 export type EmbeddingInfo = { modelId: string; dimensions: number; provider: string };
 
 export type EmbeddingStatus = EmbeddingInfo & {
@@ -1674,6 +1702,153 @@ export class LumindClient {
       manifests,
       ledger,
     };
+  }
+
+  private allMemories(scope?: Scope): Memory[] {
+    const { clauses, params } = this.scopeWhere(scope);
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const rows = this.db.prepare(`SELECT * FROM memories ${where} ORDER BY created_at ASC, id ASC`).all(...params) as MemoryRow[];
+    return rows.map((r) => this.rowToMemory(r)).filter((m) => scopeMatches(m.scope, scope));
+  }
+
+  private requireAdapter(action: string): Adapter {
+    if (!this.adapter) throw new LumindError("invalid_request", `${action}: no adapter configured`);
+    return this.adapter;
+  }
+
+  /**
+   * Compare the configured adapter projection against the SQLite ledger (source
+   * of truth). Reports missing/mismatched/extra entries. Read-only.
+   */
+  async verifyProjection(opts: { scope?: Scope } = {}): Promise<VerifyProjectionReport> {
+    const adapter = this.requireAdapter("verifyProjection");
+    const source = this.allMemories(opts.scope);
+    const sourceById = new Map(source.map((m) => [m.id, m]));
+    const missingInAdapter: string[] = [];
+    const forgottenInAdapter: string[] = [];
+    const mismatched: ProjectionDrift[] = [];
+
+    for (const memory of source) {
+      const projected = await adapter.get(memory.id);
+      if (memory.status === "forgotten") {
+        if (projected) {
+          forgottenInAdapter.push(memory.id);
+          mismatched.push({ id: memory.id, reason: "forgotten_in_adapter", expectedStatus: memory.status, actualStatus: projected.status });
+        }
+        continue;
+      }
+      if (!projected) {
+        missingInAdapter.push(memory.id);
+        mismatched.push({ id: memory.id, reason: "missing_in_adapter", expectedStatus: memory.status });
+        continue;
+      }
+      if (projected.status !== memory.status || projected.contentHash !== memory.contentHash) {
+        mismatched.push({
+          id: memory.id,
+          reason: projected.status !== memory.status ? "status_mismatch" : "content_mismatch",
+          expectedStatus: memory.status,
+          actualStatus: projected.status,
+        });
+      }
+    }
+
+    const missingInLedger: string[] = [];
+    let adapterMemories = 0;
+    for await (const projected of adapter.export()) {
+      adapterMemories += 1;
+      if (opts.scope && !scopeMatches(projected.scope, opts.scope)) continue;
+      const sourceMemory = sourceById.get(projected.id);
+      if (!sourceMemory) {
+        missingInLedger.push(projected.id);
+        mismatched.push({ id: projected.id, reason: "missing_in_ledger", actualStatus: projected.status });
+      } else if (sourceMemory.status === "forgotten") {
+        // already counted above; avoid double count when export includes it
+        if (!forgottenInAdapter.includes(projected.id)) {
+          forgottenInAdapter.push(projected.id);
+          mismatched.push({ id: projected.id, reason: "forgotten_in_adapter", expectedStatus: "forgotten", actualStatus: projected.status });
+        }
+      }
+    }
+
+    return {
+      ok: mismatched.length === 0,
+      scope: opts.scope ?? null,
+      sourceMemories: source.filter((m) => m.status !== "forgotten").length,
+      adapterMemories,
+      missingInAdapter,
+      forgottenInAdapter,
+      missingInLedger,
+      mismatched,
+    };
+  }
+
+  /**
+   * Rebuild the configured adapter projection from the SQLite ledger (source of
+   * truth). Non-forgotten memories are written to the adapter; forgotten ones
+   * are deleted. With prune=true, adapter entries in scope that are missing
+   * from the ledger are also deleted. Dry-run reports without mutating.
+   */
+  async reindexAdapter(opts: { scope?: Scope; dryRun?: boolean; prune?: boolean } = {}): Promise<ReindexReport> {
+    const adapter = this.requireAdapter("reindexAdapter");
+    const dryRun = opts.dryRun ?? false;
+    const prune = opts.prune ?? true;
+    const source = this.allMemories(opts.scope);
+    const keep = new Set<string>();
+    let scanned = 0;
+    let written = 0;
+    let deleted = 0;
+    let skipped = 0;
+    const errors: { id: string; op: "write" | "delete"; message: string }[] = [];
+
+    for (const memory of source) {
+      scanned += 1;
+      if (memory.status === "forgotten") {
+        try {
+          const existing = await adapter.get(memory.id);
+          if (existing) {
+            if (!dryRun) await adapter.delete(memory.id);
+            deleted += 1;
+          } else {
+            skipped += 1;
+          }
+        } catch (err) {
+          errors.push({ id: memory.id, op: "delete", message: err instanceof Error ? err.message : String(err) });
+        }
+        continue;
+      }
+      keep.add(memory.id);
+      try {
+        if (!dryRun) await adapter.write(memory);
+        written += 1;
+      } catch (err) {
+        errors.push({ id: memory.id, op: "write", message: err instanceof Error ? err.message : String(err) });
+      }
+    }
+
+    if (prune) {
+      for await (const projected of adapter.export()) {
+        if (opts.scope && !scopeMatches(projected.scope, opts.scope)) continue;
+        if (keep.has(projected.id)) continue;
+        // In-scope but not a kept source memory (missing from ledger or forgotten).
+        const sourceMemory = source.find((m) => m.id === projected.id);
+        if (sourceMemory && sourceMemory.status !== "forgotten") continue;
+        try {
+          if (!dryRun) await adapter.delete(projected.id);
+          deleted += 1;
+        } catch (err) {
+          errors.push({ id: projected.id, op: "delete", message: err instanceof Error ? err.message : String(err) });
+        }
+      }
+    }
+
+    const report: ReindexReport = { dryRun, scope: opts.scope ?? null, scanned, written, deleted, skipped, errors };
+    if (!dryRun) {
+      this.append("projection", this.adapter ? "adapter" : "none", "projection.reindexed", {
+        ...report,
+        scope: opts.scope ?? null,
+      }, this.now());
+    }
+    return report;
   }
 
   /**
