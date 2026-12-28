@@ -1166,6 +1166,8 @@ export class LumindClient {
         method: ranking.method,
         pathScores: { bm25: round(ranking.pathScores.bm25, 3), vector: round(ranking.pathScores.vector, 3) },
         hybridRequested: request.hybrid ?? "auto",
+        candidatesScanned: active.length,
+        adapterCandidates: adapterHits.length,
       },
       costModel: resolveCostModel({ ...this.cost, ...(request.cost ?? {}) }),
       outputTokens: request.outputTokens ?? 500,

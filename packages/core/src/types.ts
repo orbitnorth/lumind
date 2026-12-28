@@ -219,6 +219,8 @@ export type Manifest = {
     method: "bm25" | "vector" | "rrf";
     pathScores: { bm25: number; vector: number };
     hybridRequested: "auto" | "always" | "never";
+    candidatesScanned?: number;
+    adapterCandidates?: number;
   };
   items: PackedItem[];
   excluded: ExcludedItem[];
