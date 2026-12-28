@@ -684,7 +684,9 @@ export class LumindClient {
     try {
       await this.adapter.write(memory);
     } catch (err) {
-      throw new LumindError("adapter_unavailable", "adapter write failed", { cause: err });
+      const message = err instanceof Error ? err.message : String(err);
+      this.append("projection", memory.id, "projection.sync_failed", { op: "write", memoryId: memory.id, message }, this.now());
+      throw new LumindError("adapter_unavailable", `adapter write failed for ${memory.id} (ledger is committed; run reindexAdapter() to repair)`, { cause: err, details: { memoryId: memory.id, op: "write" } });
     }
   }
 
@@ -693,7 +695,9 @@ export class LumindClient {
     try {
       await this.adapter.delete(id);
     } catch (err) {
-      throw new LumindError("adapter_unavailable", "adapter delete failed", { cause: err });
+      const message = err instanceof Error ? err.message : String(err);
+      this.append("projection", id, "projection.sync_failed", { op: "delete", memoryId: id, message }, this.now());
+      throw new LumindError("adapter_unavailable", `adapter delete failed for ${id} (ledger is committed; run reindexAdapter() to repair)`, { cause: err, details: { memoryId: id, op: "delete" } });
     }
   }
 

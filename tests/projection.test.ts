@@ -54,3 +54,20 @@ test("projection: reindex requires adapter", async () => {
   await assert.rejects(() => lm.verifyProjection(), /no adapter configured/);
   lm.close();
 });
+test("projection: mirror failure is recorded in ledger (source of truth preserved)", async () => {
+  const adapter = createInMemoryAdapter();
+  const lm = createLumind({ dbPath: ":memory:", adapter });
+  // Make adapter fail on next write.
+  adapter.write = async () => { throw new Error("boom"); };
+  await assert.rejects(
+    () => lm.remember({ content: "will drift", scope, source: { kind: "user" } }),
+    (err) => err && err.code === "adapter_unavailable" && /reindexAdapter/.test(err.message),
+  );
+  // Ledger kept the memory.
+  const memories = await lm.list({ scope, status: "all" });
+  assert.equal(memories.length, 1);
+  assert.equal(memories[0].content, "will drift");
+  const events = await lm.ledger({ limit: 50 });
+  assert.ok(events.some((e) => e.event === "projection.sync_failed" && e.payload.op === "write"));
+  lm.close();
+});
