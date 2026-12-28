@@ -215,6 +215,28 @@ export const TOOL_DEFS: ToolDef[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: "memory_projection_verify",
+    description: "Compare the configured adapter projection against the ledger (source of truth). Reports missing/mismatched/extra entries. Read-only; requires an adapter.",
+    inputSchema: {
+      type: "object",
+      properties: { scope: scopeSchema },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "memory_projection_reindex",
+    description: "Rebuild the adapter projection from the ledger (source of truth). Non-forgotten memories are written; forgotten/missing extras pruned. Use after adapter drift. Requires an adapter.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        scope: scopeSchema,
+        dryRun: { type: "boolean" },
+        prune: { type: "boolean" },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 type Args = Record<string, unknown>;
@@ -337,6 +359,18 @@ export async function callTool(lm: LumindClient, name: string, args: Args): Prom
         limitLedger: args.limitLedger as number | undefined,
       });
       return { text: JSON.stringify(bundle, null, 2), isError: false };
+    }
+    if (name === "memory_projection_verify") {
+      const report = await lm.verifyProjection({ scope: args.scope as Scope | undefined });
+      return { text: JSON.stringify(report, null, 2), isError: false };
+    }
+    if (name === "memory_projection_reindex") {
+      const report = await lm.reindexAdapter({
+        scope: args.scope as Scope | undefined,
+        dryRun: args.dryRun as boolean | undefined,
+        prune: args.prune as boolean | undefined,
+      });
+      return { text: JSON.stringify(report, null, 2), isError: false };
     }
     return { text: `unknown tool: ${name}`, isError: true };
   } catch (err) {

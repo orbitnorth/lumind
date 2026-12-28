@@ -101,6 +101,8 @@ test("mcp: stdio JSON-RPC round trip with tools, prompts and resources", { timeo
         "memory_manifest_get",
         "memory_manifest_list",
         "memory_pack",
+        "memory_projection_reindex",
+        "memory_projection_verify",
         "memory_recall",
         "memory_remember",
         "memory_review_list",
