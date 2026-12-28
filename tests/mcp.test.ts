@@ -92,10 +92,14 @@ test("mcp: stdio JSON-RPC round trip with tools, prompts and resources", { timeo
     assert.deepEqual(
       list.result?.tools?.map((t) => t.name).sort(),
       [
+        "memory_audit_bundle",
         "memory_forget",
         "memory_health",
         "memory_inspect",
         "memory_ledger",
+        "memory_manifest_diff",
+        "memory_manifest_get",
+        "memory_manifest_list",
         "memory_pack",
         "memory_recall",
         "memory_remember",
@@ -126,10 +130,27 @@ test("mcp: stdio JSON-RPC round trip with tools, prompts and resources", { timeo
     });
     const pack = JSON.parse(packed.result?.content?.[0]?.text ?? "{}") as {
       context: string;
-      manifest: { used: number; budget: number; items: unknown[] };
+      manifest: { used: number; budget: number; items: unknown[]; requestId: string };
     };
     assert.ok(pack.context.includes("Tuesdays"));
     assert.ok(pack.manifest.used <= pack.manifest.budget);
+
+    const manifestsCall = await request("tools/call", { name: "memory_manifest_list", arguments: { limit: 10 } });
+    assert.equal(manifestsCall.result?.isError, undefined);
+    const manifests = JSON.parse(manifestsCall.result?.content?.[0]?.text ?? "[]") as { requestId: string }[];
+    assert.ok(manifests.some((m) => m.requestId === pack.manifest.requestId));
+
+    const manifestGet = await request("tools/call", { name: "memory_manifest_get", arguments: { requestId: pack.manifest.requestId } });
+    assert.equal(manifestGet.result?.isError, undefined);
+    const manifestPayload = JSON.parse(manifestGet.result?.content?.[0]?.text ?? "{}") as { manifest: { requestId: string }; explanation: string[] };
+    assert.equal(manifestPayload.manifest.requestId, pack.manifest.requestId);
+    assert.ok(Array.isArray(manifestPayload.explanation));
+
+    const auditCall = await request("tools/call", { name: "memory_audit_bundle", arguments: { scope: { agentId: "ops" }, limitManifests: 10, limitLedger: 20 } });
+    assert.equal(auditCall.result?.isError, undefined);
+    const audit = JSON.parse(auditCall.result?.content?.[0]?.text ?? "{}") as { manifests: unknown[]; ledger: unknown[]; health: { total: number } };
+    assert.ok(audit.manifests.length >= 1);
+    assert.ok(audit.ledger.length > 0);
 
     // Review queue over MCP: create a contradiction, list + resolve it, and
     // read health/ledger without leaving the protocol.

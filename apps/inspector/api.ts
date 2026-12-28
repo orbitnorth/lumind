@@ -6,6 +6,7 @@
 
 import {
   LumindError,
+  diffManifests,
   scopeKey,
   scopeMatches,
   type LumindClient,
@@ -287,6 +288,43 @@ async function getHealth(lm: LumindClient, query: URLSearchParams): Promise<ApiR
   });
 }
 
+async function listManifestsApi(lm: LumindClient, query: URLSearchParams): Promise<ApiResponse> {
+  const raw = Number(query.get("limit") ?? 50);
+  const limit = Number.isFinite(raw) ? raw : 50;
+  const manifests = await lm.listManifests({ limit });
+  return json(200, { manifests, count: manifests.length });
+}
+
+async function getManifestApi(lm: LumindClient, id: string): Promise<ApiResponse> {
+  const manifest = await lm.getManifest(id);
+  if (!manifest) return json(404, { error: { code: "not_found", message: `manifest ${id} not found` } });
+  return json(200, { manifest });
+}
+
+async function diffManifestsApi(lm: LumindClient, body: unknown): Promise<ApiResponse> {
+  const record = asRecord(body);
+  const aId = optString(record.a);
+  const bId = optString(record.b);
+  if (!aId || !bId) throw new LumindError("invalid_request", "a and b manifest requestIds are required");
+  const a = await lm.getManifest(aId);
+  if (!a) return json(404, { error: { code: "not_found", message: `manifest ${aId} not found` } });
+  const b = await lm.getManifest(bId);
+  if (!b) return json(404, { error: { code: "not_found", message: `manifest ${bId} not found` } });
+  return json(200, { diff: diffManifests(a, b) });
+}
+
+async function getAuditBundleApi(lm: LumindClient, query: URLSearchParams): Promise<ApiResponse> {
+  const scope = parseScopeText(query.get("scope"));
+  const limitManifests = Number(query.get("limitManifests") ?? 50);
+  const limitLedger = Number(query.get("limitLedger") ?? 500);
+  const bundle = await lm.auditBundle({
+    scope,
+    limitManifests: Number.isFinite(limitManifests) ? limitManifests : 50,
+    limitLedger: Number.isFinite(limitLedger) ? limitLedger : 500,
+  });
+  return json(200, bundle);
+}
+
 const REVIEW_ACTIONS: ReviewAction[] = ["keep", "forget", "supersede", "redact"];
 
 async function resolveReview(lm: LumindClient, id: string, body: unknown): Promise<ApiResponse> {
@@ -337,6 +375,10 @@ export async function handleApi(lumind: LumindClient, req: ApiRequest): Promise<
     if (resource === "reviews" && !id && method === "GET") return await listReviews(lumind, query);
     if (resource === "reviews" && id && action === "resolve" && method === "POST") return await resolveReview(lumind, id, req.body);
     if (resource === "health" && !id && method === "GET") return await getHealth(lumind, query);
+    if (resource === "manifests" && !id && method === "GET") return await listManifestsApi(lumind, query);
+    if (resource === "manifests" && id === "diff" && method === "POST") return await diffManifestsApi(lumind, req.body);
+    if (resource === "manifests" && id && !action && method === "GET") return await getManifestApi(lumind, id);
+    if (resource === "audit" && !id && method === "GET") return await getAuditBundleApi(lumind, query);
     if (resource === "scenarios" && id && !action && method === "POST") {
       if (!isScenarioName(id)) return json(404, { error: { code: "not_found", message: `unknown scenario ${id}` } });
       return json(200, await runScenario(lumind, id));

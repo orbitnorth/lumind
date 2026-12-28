@@ -114,6 +114,7 @@ const PAGE_RENDERERS = {
   run: ([agent]) => renderRun(agent),
   memories: () => renderMemoriesPage(),
   pack: () => renderPackPage(),
+  manifests: () => renderManifestsPage(),
   ledger: () => renderLedgerPage(),
   health: () => renderHealthPage(),
 };
@@ -756,6 +757,88 @@ function renderPack(pack) {
       cost: input $${m.cost.inputUsd.toFixed(6)} + cached $${m.cost.cachedInputUsd.toFixed(6)} +
       output $${m.cost.outputUsd.toFixed(6)} · cache prefix ${m.cache.prefixHitTokens} tok
     </p>`;
+}
+
+// ------------------------------------------------------------------ manifests
+
+async function renderManifestsPage() {
+  const data = await api("/api/manifests?limit=50");
+  const rows = data.manifests || [];
+  return {
+    html: `${pageHead("Manifests", "Pack receipts: what went in, what stayed out, and why.", "Lumind / Manifests")}
+    <div class="overview-grid">
+      <section class="panel panel-wide">
+        <div class="panel-head"><h2>Stored manifests</h2><p>Every <code>pack()</code> stores a receipt. Click one to inspect.</p></div>
+        <div class="ledger-list">${rows.map((m) => `
+          <button class="ledger-mini-row manifest-row" data-manifest="${esc(m.requestId)}" type="button">
+            <span class="mono muted">${esc(m.requestId)}</span>
+            <span>${esc(m.query)}</span>
+            <span class="mono muted">${m.used}/${m.budget} tok</span>
+            <span class="mono muted">$${Number(m.costUsd || 0).toFixed(6)}</span>
+          </button>`).join("") || emptyBlock("No manifests yet. Run a pack first.")}</div>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>Diff two manifests</h2><p>Compare what changed between two packs.</p></div>
+        <div class="form-grid">
+          <label><span class="field-label">Manifest A</span><input id="diff-a" class="field" placeholder="req_..." /></label>
+          <label><span class="field-label">Manifest B</span><input id="diff-b" class="field" placeholder="req_..." /></label>
+        </div>
+        <div class="run-bar"><button class="btn primary" id="diff-run" type="button">Diff manifests</button></div>
+        <div id="diff-result" class="detail-empty">Pick two request ids to compare.</div>
+      </section>
+      <section class="panel panel-wide">
+        <div class="panel-head"><h2>Manifest detail</h2><p>Included/excluded items with reasons.</p></div>
+        <div id="manifest-detail" class="detail-empty">Select a manifest from the list.</div>
+      </section>
+    </div>`,
+    mount() {
+      $$(".manifest-row").forEach((btn) => btn.addEventListener("click", () => loadManifestDetail(btn.dataset.manifest)));
+      $("#diff-run")?.addEventListener("click", runManifestDiff);
+    },
+  };
+}
+
+async function loadManifestDetail(requestId) {
+  const el = $("#manifest-detail");
+  if (!el || !requestId) return;
+  el.innerHTML = loadingBlock("Loading manifest…");
+  try {
+    const data = await api(`/api/manifests/${encodeURIComponent(requestId)}`);
+    const m = data.manifest;
+    const items = (m.items || []).map((i) => `<tr><td class="mono">${esc(i.memoryId)}</td><td>${esc(i.section)}</td><td>${i.score}</td><td>${i.tokens}</td><td>${esc(i.reason)}</td></tr>`).join("");
+    const excluded = (m.excluded || []).map((e) => `<tr><td class="mono">${esc(e.memoryId)}</td><td>${esc(e.reason)}</td><td>${esc(e.detail)}</td></tr>`).join("");
+    el.innerHTML = `
+      <div class="detail-block"><h3>${esc(m.requestId)}</h3>
+        <p class="muted">query: ${esc(m.query)} · used ${m.used}/${m.budget} · cost $${Number(m.cost?.totalUsd || 0).toFixed(6)}</p></div>
+      <div class="detail-block"><h4>Included (${(m.items||[]).length})</h4>
+        <div class="table-wrap"><table class="mem-table"><thead><tr><th>Memory</th><th>Section</th><th>Score</th><th>Tokens</th><th>Reason</th></tr></thead><tbody>${items || '<tr><td colspan="5" class="muted">None</td></tr>'}</tbody></table></div></div>
+      <div class="detail-block"><h4>Excluded (${(m.excluded||[]).length})</h4>
+        <div class="table-wrap"><table class="mem-table"><thead><tr><th>Memory</th><th>Reason</th><th>Detail</th></tr></thead><tbody>${excluded || '<tr><td colspan="3" class="muted">None</td></tr>'}</tbody></table></div></div>`;
+    const a = $("#diff-a"); const b = $("#diff-b");
+    if (a && !a.value) a.value = requestId;
+    if (b) b.value = requestId;
+  } catch (err) {
+    el.innerHTML = errorBlock(err.message);
+  }
+}
+
+async function runManifestDiff() {
+  const a = $("#diff-a")?.value?.trim();
+  const b = $("#diff-b")?.value?.trim();
+  const el = $("#diff-result");
+  if (!a || !b) { el.innerHTML = errorBlock("Provide both manifest request ids."); return; }
+  el.innerHTML = loadingBlock("Diffing manifests…");
+  try {
+    const data = await api("/api/manifests/diff", { method: "POST", body: { a, b } });
+    const d = data.diff;
+    el.innerHTML = `
+      <div class="detail-block"><p><strong>Used tokens:</strong> ${d.delta.usedTokens >= 0 ? "+" : ""}${d.delta.usedTokens} · <strong>Cost:</strong> ${d.delta.costUsd >= 0 ? "+" : ""}${Number(d.delta.costUsd).toFixed(6)} USD · <strong>Included:</strong> ${d.delta.included >= 0 ? "+" : ""}${d.delta.included}</p></div>
+      <div class="detail-block"><h4>Added (${d.added.length})</h4><p class="mono muted">${esc(d.added.map((i)=>i.memoryId).join(", ") || "none")}</p></div>
+      <div class="detail-block"><h4>Removed (${d.removed.length})</h4><p class="mono muted">${esc(d.removed.map((i)=>i.memoryId).join(", ") || "none")}</p></div>
+      <div class="detail-block"><h4>Kept (${d.kept.length})</h4><p class="mono muted">${esc(d.kept.join(", ") || "none")}</p></div>`;
+  } catch (err) {
+    el.innerHTML = errorBlock(err.message);
+  }
 }
 
 // -------------------------------------------------------------------- ledger

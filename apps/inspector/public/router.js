@@ -7,6 +7,7 @@ export const ROUTES = [
   { id: "run", nav: "agents", pattern: /^#\/run\/([^/]+)$/ },
   { id: "memories", nav: "memories", pattern: /^#\/memories$/ },
   { id: "pack", nav: "pack", pattern: /^#\/pack$/ },
+  { id: "manifests", nav: "manifests", pattern: /^#\/manifests$/ },
   { id: "ledger", nav: "ledger", pattern: /^#\/ledger$/ },
   { id: "health", nav: "health", pattern: /^#\/health$/ },
 ];

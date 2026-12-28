@@ -2,7 +2,7 @@
 // Tool failures are returned as MCP tool results with isError: true (per the
 // MCP spec), not as JSON-RPC errors.
 
-import { LumindError, type LumindClient, type ForgetOptions, type MemoryKind, type Placement, type ReviewAction, type ReviewStatus, type Scope } from "../../sdk/src/index.ts";
+import { LumindError, diffManifests, formatManifest, type LumindClient, type ForgetOptions, type MemoryKind, type Placement, type ReviewAction, type ReviewStatus, type Scope } from "../../sdk/src/index.ts";
 
 export type ToolDef = {
   name: string;
@@ -170,6 +170,51 @@ export const TOOL_DEFS: ToolDef[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: "memory_manifest_list",
+    description: "List stored pack manifests (newest first). Each entry shows requestId, query, tokens, cost and the full manifest receipt.",
+    inputSchema: {
+      type: "object",
+      properties: { limit: { type: "integer", minimum: 1, maximum: 200 } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "memory_manifest_get",
+    description: "Fetch one stored pack manifest by requestId and return it with a formatted explanation (why items were included/excluded).",
+    inputSchema: {
+      type: "object",
+      properties: { requestId: { type: "string", description: "Manifest request id, e.g. req_..." } },
+      required: ["requestId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "memory_manifest_diff",
+    description: "Compare two stored pack manifests (by requestId): added/removed/kept items and token/cost deltas. Use to explain what changed between two packs.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        a: { type: "string", description: "Base manifest requestId" },
+        b: { type: "string", description: "Compared manifest requestId" },
+      },
+      required: ["a", "b"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "memory_audit_bundle",
+    description: "Build an audit bundle for a scope (or the whole store): health, memories, open reviews, recent manifests and a ledger tail. JSON-serializable evidence for review/compliance.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        scope: scopeSchema,
+        limitManifests: { type: "integer", minimum: 1, maximum: 200 },
+        limitLedger: { type: "integer", minimum: 1, maximum: 1000 },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 type Args = Record<string, unknown>;
@@ -268,6 +313,30 @@ export async function callTool(lm: LumindClient, name: string, args: Args): Prom
         afterId: args.afterId as number | undefined,
       });
       return { text: JSON.stringify(events, null, 2), isError: false };
+    }
+    if (name === "memory_manifest_list") {
+      const manifests = await lm.listManifests({ limit: args.limit as number | undefined });
+      return { text: JSON.stringify(manifests, null, 2), isError: false };
+    }
+    if (name === "memory_manifest_get") {
+      const manifest = await lm.getManifest(requireString(args, "requestId"));
+      if (!manifest) throw new LumindError("not_found", `manifest ${requireString(args, "requestId")} not found`);
+      return { text: JSON.stringify({ manifest, explanation: formatManifest(manifest) }, null, 2), isError: false };
+    }
+    if (name === "memory_manifest_diff") {
+      const a = await lm.getManifest(requireString(args, "a"));
+      if (!a) throw new LumindError("not_found", `manifest ${requireString(args, "a")} not found`);
+      const b = await lm.getManifest(requireString(args, "b"));
+      if (!b) throw new LumindError("not_found", `manifest ${requireString(args, "b")} not found`);
+      return { text: JSON.stringify(diffManifests(a, b), null, 2), isError: false };
+    }
+    if (name === "memory_audit_bundle") {
+      const bundle = await lm.auditBundle({
+        scope: args.scope as Scope | undefined,
+        limitManifests: args.limitManifests as number | undefined,
+        limitLedger: args.limitLedger as number | undefined,
+      });
+      return { text: JSON.stringify(bundle, null, 2), isError: false };
     }
     return { text: `unknown tool: ${name}`, isError: true };
   } catch (err) {
