@@ -122,8 +122,10 @@ export type CreateLumindOptions = {
    * Local bounds. `peerCandidates` caps how many same-scope active memories
    * the write path compares for dedupe/contradiction (default 200); reaching
    * the cap is reported on the result (`peerCapHit`) and in the ledger.
+   * `maxActiveScan` caps how many active memories the read path (pack/recall)
+   * scores in JS per request (default 5000); truncation is reported in manifest.
    */
-  limits?: { peerCandidates?: number };
+  limits?: { peerCandidates?: number; maxActiveScan?: number };
 };
 
 export type ExportOptions = {
@@ -329,6 +331,7 @@ export class LumindClient {
   private contradictionJudge: ContradictionJudge | undefined;
   private judgeLimits: Required<ContradictionJudgeLimits>;
   private peerCap: number;
+  private maxActiveScan: number;
   private packCounter = 0;
 
   constructor(options: CreateLumindOptions) {
@@ -371,6 +374,11 @@ export class LumindClient {
       throw new LumindError("invalid_request", "createLumind: limits.peerCandidates must be a positive integer");
     }
     this.peerCap = peerCandidates;
+    const maxActiveScan = options.limits?.maxActiveScan ?? 5000;
+    if (!Number.isInteger(maxActiveScan) || maxActiveScan < 1) {
+      throw new LumindError("invalid_request", "createLumind: limits.maxActiveScan must be a positive integer");
+    }
+    this.maxActiveScan = maxActiveScan;
   }
 
   private now(): string {
@@ -1060,6 +1068,7 @@ export class LumindClient {
     if (request.kinds && request.kinds.length > 0) {
       memories = memories.filter((m) => request.kinds?.includes(m.kind));
     }
+    if (memories.length > this.maxActiveScan) memories = memories.slice(0, this.maxActiveScan);
     const byMemory = await this.ensureVectors(memories);
     const query = await this.queryVector(request.query);
     const ranking = rankMemories(request.query, memories, "auto", { query, byMemory });
@@ -1092,7 +1101,9 @@ export class LumindClient {
     }
 
     const scope = request.scope;
-    const active = this.activeMemories(scope);
+    const allActive = this.activeMemories(scope);
+    const scanCapped = allActive.length > this.maxActiveScan;
+    const active = scanCapped ? allActive.slice(0, this.maxActiveScan) : allActive;
     const byMemory = await this.ensureVectors(active);
     const queryVector = await this.queryVector(request.query);
     const ranking = rankMemories(request.query, active, request.hybrid ?? "auto", { query: queryVector, byMemory });
@@ -1167,6 +1178,8 @@ export class LumindClient {
         pathScores: { bm25: round(ranking.pathScores.bm25, 3), vector: round(ranking.pathScores.vector, 3) },
         hybridRequested: request.hybrid ?? "auto",
         candidatesScanned: active.length,
+        candidatesTotal: allActive.length,
+        scanCapped,
         adapterCandidates: adapterHits.length,
       },
       costModel: resolveCostModel({ ...this.cost, ...(request.cost ?? {}) }),

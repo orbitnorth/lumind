@@ -220,6 +220,8 @@ export type Manifest = {
     pathScores: { bm25: number; vector: number };
     hybridRequested: "auto" | "always" | "never";
     candidatesScanned?: number;
+    candidatesTotal?: number;
+    scanCapped?: boolean;
     adapterCandidates?: number;
   };
   items: PackedItem[];
