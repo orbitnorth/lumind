@@ -87,7 +87,7 @@ const FIXTURE_CASES: EvalCase[] = [
   },
 ];
 
-function parseArgs(argv: string[]): { suite: string; systems: SystemName[]; out: string; data?: string } {
+function parseArgs(argv: string[]): { suite: string; systems: SystemName[]; out: string; data?: string; limit?: number } {
   const flag = (name: string): string | undefined => {
     const i = argv.indexOf(name);
     return i >= 0 ? argv[i + 1] : undefined;
@@ -100,7 +100,9 @@ function parseArgs(argv: string[]): { suite: string; systems: SystemName[]; out:
   }
   if (systems.length === 0) throw new Error("--systems must name at least one system");
   const out = flag("--out") ?? join("evals", "reports", suite);
-  return { suite, systems, out, data: flag("--data") };
+  const limitRaw = flag("--limit");
+  const limit = limitRaw ? Number(limitRaw) : undefined;
+  return { suite, systems, out, data: flag("--data"), limit: limit && Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : undefined };
 }
 
 function flattenContext(value: unknown): string {
@@ -188,12 +190,73 @@ type AnswerRecord = {
   correct: boolean;
   tokens: number;
   latencyMs: number;
-  costUsd: null;
+  costUsd: number | null;
   contextPreview: string;
 };
 
-async function runSystem(system: SystemName, evalCase: EvalCase): Promise<AnswerRecord> {
-  // Latency covers only the answering phase (pack/recall + extraction), not
+type EvalConfig = {
+  answerer: "extractive" | "openai";
+  judge: "containment" | "openai";
+  model: string;
+  baseUrl: string;
+  apiKey: string | null;
+};
+
+function evalConfig(): EvalConfig {
+  const answerer = (process.env.LUMIND_EVAL_ANSWERER ?? "extractive").toLowerCase();
+  const judge = (process.env.LUMIND_EVAL_JUDGE ?? "containment").toLowerCase();
+  return {
+    answerer: answerer === "openai" ? "openai" : "extractive",
+    judge: judge === "openai" ? "openai" : "containment",
+    model: process.env.LUMIND_EVAL_MODEL ?? "gpt-4o-mini",
+    baseUrl: (process.env.LUMIND_EVAL_BASE_URL ?? "https://api.openai.com/v1").replace(/\/$/, ""),
+    apiKey: process.env.OPENAI_API_KEY ?? process.env.LUMIND_EVAL_API_KEY ?? null,
+  };
+}
+
+async function llmAnswer(config: EvalConfig, question: string, context: string): Promise<string> {
+  if (!config.apiKey) throw new Error("LUMIND_EVAL_ANSWERER=openai requires OPENAI_API_KEY (or LUMIND_EVAL_API_KEY)");
+  const res = await fetch(`${config.baseUrl}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${config.apiKey}` },
+    body: JSON.stringify({
+      model: config.model,
+      temperature: 0,
+      messages: [
+        { role: "system", content: "Answer the question using only the provided context. Be concise and factual. If the answer is not in context, say \"unknown\"." },
+        { role: "user", content: `Context:\n${context}\n\nQuestion: ${question}\nAnswer:` },
+      ],
+    }),
+  });
+  if (!res.ok) throw new Error(`eval LLM answer failed: ${res.status} ${await res.text().catch(() => "")}`);
+  const json = await res.json() as { choices?: { message?: { content?: string } }[] };
+  return json.choices?.[0]?.message?.content?.trim() ?? "";
+}
+
+async function judgeCorrect(config: EvalConfig, question: string, gold: string, answer: string): Promise<boolean> {
+  const goldNorm = normalize(gold);
+  if (config.judge !== "openai") return goldNorm.length > 0 && normalize(answer).includes(goldNorm);
+  if (!config.apiKey) throw new Error("LUMIND_EVAL_JUDGE=openai requires OPENAI_API_KEY (or LUMIND_EVAL_API_KEY)");
+  const res = await fetch(`${config.baseUrl}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${config.apiKey}` },
+    body: JSON.stringify({
+      model: config.model,
+      temperature: 0,
+      messages: [
+        { role: "system", content: "You are a strict evaluator. Reply with only YES or NO." },
+        { role: "user", content: `Question: ${question}\nGold answer: ${gold}\nModel answer: ${answer}\n\nIs the model answer correct given the gold answer? Reply YES or NO.` },
+      ],
+    }),
+  });
+  if (!res.ok) throw new Error(`eval judge failed: ${res.status} ${await res.text().catch(() => "")}`);
+  const json = await res.json() as { choices?: { message?: { content?: string } }[] };
+  const text = (json.choices?.[0]?.message?.content ?? "").trim().toUpperCase();
+  return text.startsWith("YES");
+}
+
+async function runSystem(system: SystemName, evalCase: EvalCase, config: EvalConfig): Promise<AnswerRecord> {
+  // Latency covers only the answering phase (pack/recall + extraction/model), not
   // per-question client setup or ingestion, so systems stay comparable.
   let started = performance.now();
   let context = "";
@@ -221,16 +284,16 @@ async function runSystem(system: SystemName, evalCase: EvalCase): Promise<Answer
       lm.close();
     }
   }
-  const answer = extractiveAnswer(evalCase.question, context);
+  const answer = config.answerer === "openai" ? await llmAnswer(config, evalCase.question, context) : extractiveAnswer(evalCase.question, context);
   const latencyMs = Math.round((performance.now() - started) * 10) / 10;
-  const gold = normalize(evalCase.answer);
+  const correct = await judgeCorrect(config, evalCase.question, evalCase.answer, answer);
   return {
     id: evalCase.id,
     system,
     question: evalCase.question,
     answer,
     gold: evalCase.answer,
-    correct: gold.length > 0 && normalize(answer).includes(gold),
+    correct,
     tokens,
     latencyMs,
     costUsd: null,
@@ -241,6 +304,7 @@ async function runSystem(system: SystemName, evalCase: EvalCase): Promise<Answer
 async function main(): Promise<void> {
   const { suite, systems, out, data } = parseArgs(process.argv.slice(2));
   const cases = loadCases(suite, data);
+  const config = evalConfig();
 
   const probe = createLumind({ dbPath: ":memory:" });
   const embedding = probe.embeddingInfo();
@@ -251,7 +315,7 @@ async function main(): Promise<void> {
   const summaries: { system: SystemName; accuracy: number; meanTokens: number; p95LatencyMs: number; correct: number }[] = [];
   for (const system of systems) {
     const records: AnswerRecord[] = [];
-    for (const evalCase of cases) records.push(await runSystem(system, evalCase));
+    for (const evalCase of cases) records.push(await runSystem(system, evalCase, config));
     mkdirSync(join(answersDir, system), { recursive: true });
     for (const record of records) {
       writeFileSync(join(answersDir, system, `${record.id}.json`), `${JSON.stringify(record, null, 2)}\n`);
@@ -265,22 +329,28 @@ async function main(): Promise<void> {
     });
   }
 
+  const answererLabel = config.answerer === "openai"
+    ? `openai-compatible model ${config.model} (env-gated)`
+    : "offline extractive stand-in (not an LLM)";
+  const judgeLabel = config.judge === "openai" ? `LLM judge ${config.model}` : "normalized gold containment";
+  const costLabel = config.answerer === "openai" ? "not tracked (see provider)" : "n/a (offline)";
+
   const lines = [
-    `# Lumind eval report — ${suite}`,
+    `# Lumind eval report - ${suite}`,
     "",
     `Generated: ${new Date().toISOString()}`,
-    `Suite: \`${suite}\` · Questions: ${cases.length} · Systems: ${systems.join(", ")}`,
-    `Embedder: ${embedding.provider}:${embedding.modelId} (${embedding.dimensions}d) · Tokenizer: ${tokenizer.id} (${tokenizer.exact ? "exact" : "estimate"})`,
-    "Answerer: offline extractive stand-in (not an LLM) · Correctness: normalized gold containment · Cost: not measured (offline)",
+    `Suite: \`${suite}\` | Questions: ${cases.length} | Systems: ${systems.join(", ")}`,
+    `Embedder: ${embedding.provider}:${embedding.modelId} (${embedding.dimensions}d) | Tokenizer: ${tokenizer.id} (${tokenizer.exact ? "exact" : "estimate"})`,
+    `Answerer: ${answererLabel} | Correctness: ${judgeLabel} | Cost: ${costLabel}`,
     "",
     "| System | Accuracy | Correct | Mean tokens | p95 latency (ms) | Cost |",
     "| --- | ---: | ---: | ---: | ---: | --- |",
     ...summaries.map(
-      (s) => `| ${s.system} | ${s.accuracy.toFixed(3)} | ${s.correct}/${cases.length} | ${s.meanTokens} | ${s.p95LatencyMs} | n/a (offline) |`,
+      (r) => `| ${r.system} | ${r.accuracy.toFixed(3)} | ${r.correct}/${cases.length} | ${r.meanTokens} | ${r.p95LatencyMs} | ${costLabel} |`,
     ),
     "",
     suite === "fixture"
-      ? "Fixture suite: synthetic smoke cases that verify harness plumbing. Not a quality claim — do not quote these numbers as benchmark results."
+      ? "Fixture suite: synthetic smoke cases that verify harness plumbing. Not a quality claim - do not quote these numbers as benchmark results."
       : "Per-question files are in `answers/<system>/`. Full-context is the baseline to beat on accuracy; compare tokens, latency and cost alongside it.",
     "",
   ];

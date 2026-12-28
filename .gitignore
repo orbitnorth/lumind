@@ -63,3 +63,6 @@ evals/reports/fixture/answers/
 
 # packed tarballs
 *.tgz
+
+evals/data/
+evals/reports/
