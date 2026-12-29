@@ -274,7 +274,7 @@ export function packContext(input: PackInput): PackedContext {
     budget,
     used: tokens,
     tokenizer: { id: tokenizer.id, exact: tokenizer.exact },
-    embedding: input.embedding ?? { modelId: HASH_EMBEDDING_MODEL_ID, dimensions: HASH_EMBEDDING_DIMS, provider: "hash" },
+    embedding: input.embedding ?? { modelId: HASH_EMBEDDING_MODEL_ID, dimensions: HASH_EMBEDDING_DIMS, provider: "hash", fallback: true },
     sections: manifestSections,
     retrieval: input.retrieval,
     items,
