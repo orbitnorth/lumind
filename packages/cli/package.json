@@ -1,0 +1,13 @@
+{
+  "name": "@lumind/cli",
+  "version": "0.2.1",
+  "private": true,
+  "type": "module",
+  "description": "Lumind CLI: init, inspect, export, audit",
+  "bin": {
+    "lumind": "./src/cli.ts"
+  },
+  "exports": {
+    ".": "./src/cli.ts"
+  }
+}
