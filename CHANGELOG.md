@@ -1,9 +1,9 @@
 # Changelog
 
 All notable changes to Lumind are documented here. Version numbers follow the
-workspace `package.json` version (currently `0.2.1`).
+workspace `package.json` version (currently `0.3.0`).
 
-## 0.2.1
+## 0.3.0
 
 ### Added
 - CLI (`packages/cli`): `init`, `inspect <id|query>`, `export`, `audit`
