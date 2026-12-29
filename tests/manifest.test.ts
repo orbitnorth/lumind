@@ -23,6 +23,8 @@ test("manifest: sections, token accounting, cache prefix and cost arithmetic", a
   assert.ok(packed.manifest.items.every((i) => i.position >= 1 && i.position <= packed.manifest.items.length));
   assert.ok(packed.manifest.cache.prefixHitTokens > 0, "pinned items form a cacheable prefix");
   assert.ok(packed.manifest.cache.estimatedSavingsUsd >= 0);
+  assert.equal(packed.manifest.embedding.provider, "hash");
+  assert.equal(packed.manifest.embedding.fallback, true);
 
   const cost = packed.manifest.cost;
   assert.ok(Math.abs(cost.totalUsd - (cost.inputUsd + cost.cachedInputUsd + cost.outputUsd)) < 1e-12);

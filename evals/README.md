@@ -28,17 +28,48 @@ To run with a real model (OpenAI-compatible chat completions endpoint), set:
 
 ```bash
 # required for real model mode
-$env:OPENAI_API_KEY="..."                      # or LUMIND_EVAL_API_KEY
 $env:LUMIND_EVAL_ANSWERER="openai"              # use LLM to answer
-$env:LUMIND_EVAL_JUDGE="openai"                 # optional: LLM-as-judge (YES/NO)
+$env:LUMIND_EVAL_JUDGE="openai"               # optional: LLM-as-judge (YES/NO)
 
 # optional
-$env:LUMIND_EVAL_MODEL="gpt-4o-mini"            # default
+$env:LUMIND_EVAL_MODEL="gpt-4o-mini"          # default
 $env:LUMIND_EVAL_BASE_URL="https://api.openai.com/v1"  # any OpenAI-compatible endpoint
 ```
 
 The harness only calls the network when `LUMIND_EVAL_ANSWERER`/`LUMIND_EVAL_JUDGE`
 are set to `openai`. Without an API key it fails loudly (no silent fallback).
+
+### Provider keys (explicit names)
+
+Keys are read from explicit, provider-specific variables (no shared name).
+Set the ones you have; the harness picks the matching key:
+
+- `OPENROUTER_API_KEY` (also `OPENROUTER_BASE_URL`, `OPENROUTER_MODEL`)
+- `GROQ_API_KEY` (also `GROQ_BASE_URL`, `GROQ_MODEL`)
+- `GEMINI_API_KEY` (also `GEMINI_BASE_URL`, `GEMINI_MODEL`)
+- `VASTAI_API_KEY` (also `VASTAI_BASE_URL`, `VASTAI_MODEL`) for Vast.ai / Open WebUI / Ollama endpoints
+- `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `LUMIND_EVAL_API_KEY` for direct OpenAI-compatible endpoints
+
+Select providers with `LUMIND_EVAL_PROVIDER`:
+
+- `openrouter|groq|gemini|deepseek|openai|vastai` (comma list for alternation)
+- `auto` or `all`: try every provider that has a key, in order
+- `LUMIND_EVAL_PROVIDER` also accepts a comma list to alternate when one provider fails (auth/model/404 errors fall back to the next).
+
+With `LUMIND_EVAL_PROVIDER=auto`, the harness tries providers in order and
+falls back on 401/403/404/model errors. With a single provider, no fallback.
+
+Examples:
+
+```bash
+# one provider only
+$env:LUMIND_EVAL_PROVIDER="gemini"
+$env:GEMINI_API_KEY="..."
+$env:GEMINI_MODEL="gemini-3.5-flash-lite"
+
+# try all configured providers in order
+$env:LUMIND_EVAL_PROVIDER="auto"
+```
 
 ## LongMemEval setup (manual)
 

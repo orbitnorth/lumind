@@ -113,6 +113,10 @@ test("sdk surface: get, history, redact, health and export", async () => {
   assert.equal(health.byStatus.active, 1);
   assert.equal(health.pii, 0);
   assert.ok(health.score >= 0 && health.score <= 1);
+  assert.equal(health.embedding.provider, "hash");
+  assert.equal(health.embedding.fallback, true);
+  assert.match(health.embedding.modelId, /hash/i);
+  assert.ok(health.warnings.some((w) => /hash embedding fallback is active/i.test(w)));
   assert.equal(lm.health({ userId: "nobody" }).total, 0);
 
   // Export streams the whole ledger as JSONL, including the migration stamp.

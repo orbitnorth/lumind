@@ -213,7 +213,7 @@ export type Manifest = {
   /** Which counter produced every token number in this manifest. */
   tokenizer: { id: string; exact: boolean };
   /** Which embedder produced the retrieval vectors, including fallbacks. */
-  embedding: { modelId: string; dimensions: number; provider: string };
+  embedding: { modelId: string; dimensions: number; provider: string; fallback: boolean };
   sections: { name: string; budget: number; used: number }[];
   retrieval: {
     method: "bm25" | "vector" | "rrf";
@@ -358,4 +358,8 @@ export type HealthReport = {
   contradictions: number;
   pii: number;
   score: number;
+  /** Active embedder used for retrieval/packing; fallback is true when the hash stand-in is active. */
+  embedding: { modelId: string; dimensions: number; provider: string; fallback: boolean };
+  /** Human-readable warnings (for example: hash embedding fallback is active). */
+  warnings: string[];
 };

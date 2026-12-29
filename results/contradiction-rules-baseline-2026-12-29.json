@@ -1,0 +1,407 @@
+{
+  "name": "contradiction-rules-baseline",
+  "date": "2026-12-29",
+  "note": "Local baseline extended with the W1 slot-extraction regression pairs. Rules+hash-embedding gate. Small hand-labeled set; NOT a benchmark claim. Review-only; no auto-invalidation.",
+  "gate": 0.5,
+  "totals": {
+    "cases": 28,
+    "tp": 15,
+    "fp": 0,
+    "tn": 13,
+    "fn": 0,
+    "precision": 1,
+    "recall": 1,
+    "f1": 1,
+    "falsePositiveRate": 0
+  },
+  "rows": [
+    {
+      "label": "preference-change",
+      "expected": true,
+      "candidate": true,
+      "kind": "contradiction",
+      "confidence": 0.8,
+      "reason": "same assertion frame, different value (\"invoices email\" vs \"invoices slack\")",
+      "shared": [
+        "customer",
+        "prefers",
+        "invoices"
+      ],
+      "a": "Customer prefers invoices by email.",
+      "b": "Customer prefers invoices by Slack."
+    },
+    {
+      "label": "numeric-change",
+      "expected": true,
+      "candidate": true,
+      "kind": "update",
+      "confidence": 0.8,
+      "reason": "same assertion frame, different value (\"30 seconds\" vs \"60 seconds\")",
+      "shared": [
+        "api",
+        "timeout",
+        "seconds"
+      ],
+      "a": "The API timeout is 30 seconds.",
+      "b": "The API timeout is 60 seconds."
+    },
+    {
+      "label": "schedule-change",
+      "expected": true,
+      "candidate": true,
+      "kind": "contradiction",
+      "confidence": 0.75,
+      "reason": "same assertion frame, different value (\"fridays\" vs \"tuesdays\")",
+      "shared": [
+        "deploys",
+        "happen"
+      ],
+      "a": "Deploys happen on Fridays.",
+      "b": "Deploys happen on Tuesdays."
+    },
+    {
+      "label": "stack-change",
+      "expected": true,
+      "candidate": true,
+      "kind": "contradiction",
+      "confidence": 0.75,
+      "reason": "same assertion frame, different value (\"postgresql\" vs \"mysql\")",
+      "shared": [
+        "service",
+        "uses"
+      ],
+      "a": "The service uses PostgreSQL.",
+      "b": "The service uses MySQL."
+    },
+    {
+      "label": "location-change",
+      "expected": true,
+      "candidate": true,
+      "kind": "contradiction",
+      "confidence": 0.75,
+      "reason": "same assertion frame, different value (\"berlin\" vs \"paris\")",
+      "shared": [
+        "user",
+        "based"
+      ],
+      "a": "User is based in Berlin.",
+      "b": "User is based in Paris."
+    },
+    {
+      "label": "plan-change",
+      "expected": true,
+      "candidate": true,
+      "kind": "contradiction",
+      "confidence": 0.6,
+      "reason": "value/target differs on same subject: plan",
+      "shared": [
+        "plan"
+      ],
+      "a": "Plan is Enterprise.",
+      "b": "Plan is Starter."
+    },
+    {
+      "label": "numeric-change",
+      "expected": true,
+      "candidate": true,
+      "kind": "update",
+      "confidence": 0.75,
+      "reason": "same topic with different numbers (100 vs 1000)",
+      "shared": [
+        "rate",
+        "limit",
+        "requests",
+        "per",
+        "minute"
+      ],
+      "a": "Rate limit is 100 requests per minute.",
+      "b": "Rate limit is 1000 requests per minute."
+    },
+    {
+      "label": "owner-change",
+      "expected": true,
+      "candidate": true,
+      "kind": "contradiction",
+      "confidence": 0.6,
+      "reason": "value/target differs on same subject: owner",
+      "shared": [
+        "owner"
+      ],
+      "a": "The owner is Alice.",
+      "b": "The owner is Bob."
+    },
+    {
+      "label": "tool-change",
+      "expected": true,
+      "candidate": true,
+      "kind": "contradiction",
+      "confidence": 0.75,
+      "reason": "same assertion frame, different value (\"pnpm\" vs \"npm\")",
+      "shared": [
+        "project",
+        "uses"
+      ],
+      "a": "Project uses pnpm.",
+      "b": "Project uses npm."
+    },
+    {
+      "label": "timezone-change",
+      "expected": true,
+      "candidate": true,
+      "kind": "contradiction",
+      "confidence": 0.75,
+      "reason": "same assertion frame, different value (\"utc\" vs \"cet\")",
+      "shared": [
+        "customer",
+        "timezone"
+      ],
+      "a": "Customer timezone is UTC.",
+      "b": "Customer timezone is CET."
+    },
+    {
+      "label": "negation",
+      "expected": true,
+      "candidate": true,
+      "kind": "contradiction",
+      "confidence": 0.75,
+      "reason": "negation polarity differs (0 vs 1 negations) on 4 shared terms",
+      "shared": [
+        "user",
+        "access",
+        "admin",
+        "panel"
+      ],
+      "a": "User can access the admin panel.",
+      "b": "User cannot access the admin panel."
+    },
+    {
+      "label": "negation",
+      "expected": true,
+      "candidate": true,
+      "kind": "contradiction",
+      "confidence": 0.75,
+      "reason": "negation polarity differs (0 vs 1 negations) on 4 shared terms",
+      "shared": [
+        "feature",
+        "flag",
+        "billing",
+        "enabled"
+      ],
+      "a": "Feature flag billing is enabled.",
+      "b": "Feature flag billing is not enabled."
+    },
+    {
+      "label": "exact-duplicate",
+      "expected": false,
+      "candidate": false,
+      "kind": "none",
+      "confidence": 0,
+      "reason": "shared topic but no rule fired (overlap 1.00, embedding 1.00)",
+      "shared": [
+        "customer",
+        "prefers",
+        "invoices",
+        "email"
+      ],
+      "a": "Customer prefers invoices by email.",
+      "b": "Customer prefers invoices by email."
+    },
+    {
+      "label": "exact-duplicate",
+      "expected": false,
+      "candidate": false,
+      "kind": "none",
+      "confidence": 0,
+      "reason": "shared topic but no rule fired (overlap 1.00, embedding 1.00)",
+      "shared": [
+        "api",
+        "timeout",
+        "30",
+        "seconds"
+      ],
+      "a": "The API timeout is 30 seconds.",
+      "b": "The API timeout is 30 seconds."
+    },
+    {
+      "label": "different-topic",
+      "expected": false,
+      "candidate": false,
+      "kind": "none",
+      "confidence": 0,
+      "reason": "too few shared content terms",
+      "shared": [
+        "customer"
+      ],
+      "a": "Customer likes dark mode.",
+      "b": "Customer uses vim keybindings."
+    },
+    {
+      "label": "different-topic",
+      "expected": false,
+      "candidate": false,
+      "kind": "none",
+      "confidence": 0,
+      "reason": "too few shared content terms",
+      "shared": [],
+      "a": "Deploys happen on Fridays.",
+      "b": "The API timeout is 30 seconds."
+    },
+    {
+      "label": "different-topic",
+      "expected": false,
+      "candidate": false,
+      "kind": "none",
+      "confidence": 0,
+      "reason": "too few shared content terms",
+      "shared": [
+        "user"
+      ],
+      "a": "User is based in Berlin.",
+      "b": "User likes coffee."
+    },
+    {
+      "label": "different-topic",
+      "expected": false,
+      "candidate": false,
+      "kind": "none",
+      "confidence": 0,
+      "reason": "too few shared content terms",
+      "shared": [],
+      "a": "The service uses PostgreSQL.",
+      "b": "Backups run nightly."
+    },
+    {
+      "label": "different-topic",
+      "expected": false,
+      "candidate": false,
+      "kind": "none",
+      "confidence": 0,
+      "reason": "too few shared content terms",
+      "shared": [],
+      "a": "Rate limit is 100 requests per minute.",
+      "b": "Customer prefers invoices by email."
+    },
+    {
+      "label": "different-topic",
+      "expected": false,
+      "candidate": false,
+      "kind": "none",
+      "confidence": 0,
+      "reason": "too few shared content terms",
+      "shared": [],
+      "a": "Alice owns the project.",
+      "b": "Deploys happen on Fridays."
+    },
+    {
+      "label": "related-not-contradiction",
+      "expected": false,
+      "candidate": false,
+      "kind": "none",
+      "confidence": 0,
+      "reason": "shared topic but no rule fired (overlap 0.67, embedding 0.86)",
+      "shared": [
+        "customer",
+        "contacted",
+        "support",
+        "about"
+      ],
+      "a": "Customer contacted support about billing.",
+      "b": "Customer contacted support about invoices."
+    },
+    {
+      "label": "compatible-features",
+      "expected": false,
+      "candidate": false,
+      "kind": "none",
+      "confidence": 0,
+      "reason": "shared topic but no rule fired (overlap 0.60, embedding 0.86)",
+      "shared": [
+        "app",
+        "supports",
+        "mode"
+      ],
+      "a": "The app supports dark mode.",
+      "b": "The app supports light mode."
+    },
+    {
+      "label": "different-facts",
+      "expected": false,
+      "candidate": false,
+      "kind": "none",
+      "confidence": 0,
+      "reason": "shared topic but no rule fired (overlap 0.33, embedding 0.65)",
+      "shared": [
+        "user",
+        "named"
+      ],
+      "a": "User has a dog named Miso.",
+      "b": "User has a cat named Luna."
+    },
+    {
+      "label": "different-aspects",
+      "expected": false,
+      "candidate": false,
+      "kind": "none",
+      "confidence": 0,
+      "reason": "too few shared content terms",
+      "shared": [
+        "meeting"
+      ],
+      "a": "Meeting is on Monday.",
+      "b": "Meeting is with Alice."
+    },
+    {
+      "label": "plan-slot-w1",
+      "expected": true,
+      "candidate": true,
+      "kind": "contradiction",
+      "confidence": 0.6,
+      "reason": "value/target differs on same subject: plan",
+      "shared": [
+        "plan"
+      ],
+      "a": "Plan is Enterprise.",
+      "b": "Plan is Starter."
+    },
+    {
+      "label": "owner-slot-w1",
+      "expected": true,
+      "candidate": true,
+      "kind": "contradiction",
+      "confidence": 0.6,
+      "reason": "value/target differs on same subject: owner",
+      "shared": [
+        "owner"
+      ],
+      "a": "The owner is Alice.",
+      "b": "The owner is Bob."
+    },
+    {
+      "label": "timezone-slot-w1",
+      "expected": true,
+      "candidate": true,
+      "kind": "contradiction",
+      "confidence": 0.75,
+      "reason": "same assertion frame, different value (\"utc\" vs \"cet\")",
+      "shared": [
+        "customer",
+        "timezone"
+      ],
+      "a": "Customer timezone is UTC.",
+      "b": "Customer timezone is CET."
+    },
+    {
+      "label": "aspect-noncandidate-w1",
+      "expected": false,
+      "candidate": false,
+      "kind": "none",
+      "confidence": 0,
+      "reason": "too few shared content terms",
+      "shared": [
+        "meeting"
+      ],
+      "a": "Meeting is on Monday.",
+      "b": "Meeting is with Alice."
+    }
+  ]
+}

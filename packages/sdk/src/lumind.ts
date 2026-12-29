@@ -161,7 +161,7 @@ export type ReindexReport = {
   errors: { id: string; op: "write" | "delete"; message: string }[];
 };
 
-export type EmbeddingInfo = { modelId: string; dimensions: number; provider: string };
+export type EmbeddingInfo = { modelId: string; dimensions: number; provider: string; fallback: boolean };
 
 export type EmbeddingStatus = EmbeddingInfo & {
   /** Embeddings stored for the current model id. */
@@ -544,7 +544,12 @@ export class LumindClient {
 
   /** The embedder in use, including whether it is the labelled fallback. */
   embeddingInfo(): EmbeddingInfo {
-    return { modelId: this.embedding.modelId, dimensions: this.embedding.dimensions, provider: this.embedding.kind };
+    return {
+      modelId: this.embedding.modelId,
+      dimensions: this.embedding.dimensions,
+      provider: this.embedding.kind,
+      fallback: this.embedding.kind === "hash",
+    };
   }
 
   /** The token counter in use (exact BPE by default). */
@@ -1648,6 +1653,13 @@ export class LumindClient {
       openReviews.filter((r) => r.kind === kind && scopedIds.has(r.memory_id)).length;
     const total = memories.length;
     const score = total === 0 ? 1 : round(memories.reduce((sum, m) => sum + m.scores.quality, 0) / total, 3);
+    const embedding = this.embeddingInfo();
+    const warnings: string[] = [];
+    if (embedding.fallback) {
+      warnings.push(
+        `Hash embedding fallback is active (${embedding.modelId}). Semantic retrieval quality is limited. Run \`pnpm model:fetch\` and use embedding: "auto" or "local" for the local ONNX embedder.`,
+      );
+    }
     return {
       total,
       byStatus,
@@ -1655,6 +1667,8 @@ export class LumindClient {
       contradictions: countOpen("contradiction"),
       pii: memories.filter((m) => m.sensitivity === "pii").length,
       score,
+      embedding,
+      warnings,
     };
   }
 

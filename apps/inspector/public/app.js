@@ -890,10 +890,11 @@ async function renderHealthPage() {
       <section class="panel">
         <div class="panel-head"><h2>Runtime</h2><p>Current embedder and tokenizer.</p></div>
         <dl class="facts">
-          <div><dt>embedder</dt><dd>${esc(data.embedding.provider)}:${esc(data.embedding.modelId)} (${esc(data.embedding.dimensions)}d)</dd></div>
+          <div><dt>embedder</dt><dd>${esc(data.embedding.provider)}:${esc(data.embedding.modelId)} (${esc(data.embedding.dimensions)}d)${data.embedding.fallback ? ' <span class="pill pill-warn">fallback</span>' : ""}</dd></div>
           <div><dt>tokenizer</dt><dd>${esc(data.tokenizer.id)} (${data.tokenizer.exact ? "exact" : "estimate"})</dd></div>
           <div><dt>scope</dt><dd>${data.scope ? esc(JSON.stringify(data.scope)) : "all"}</dd></div>
         </dl>
+        ${(h.warnings && h.warnings.length) ? `<div class="notice warn" style="margin-top:10px">${esc(h.warnings.join(" "))}</div>` : ""}
       </section>
     </div>`,
     mount: () => {

@@ -40,13 +40,30 @@ function codes(text: string): string[] {
   return text.match(/\b[A-Z]{2,}[-_]?\d+\b/g) ?? [];
 }
 
-// The value after a preference / usage verb, e.g. "prefers invoices by email"
-// -> "email"; "uses postgres" -> "postgres".
+// The value after a preference/assignment verb or copula, e.g.
+// "prefers invoices by email" -> "email"; "uses postgres" -> "postgres";
+// "Plan is Enterprise" -> "enterprise"; "timezone is UTC" -> "utc".
+// Heuristic slot extraction for contradiction review (not semantic parsing).
 function preferenceTail(text: string): string | null {
-  const m = text.match(/\b(?:prefers?|likes?|wants?|uses?|chose|choose|moved to|based in|lives in)\b\s+(.+)$/i);
-  if (!m || !m[1]) return null;
-  const tail = contentWords(m[1]).join(" ");
-  return tail.length > 0 ? tail : null;
+  const patterns = [
+    /\b(?:prefers?|likes?|wants?|uses?|chose|choose|moved to|based in|lives in)\b\s+(.+)$/i,
+    /\b(?:happens?|scheduled|runs?|set to|defaults? to)\b\s+(?:on\s+)?(.+)$/i,
+    // Copula/value assignment: only when the value is a short terminal slot.
+    /\b(?:is|are|was|were)\b\s+([A-Za-z0-9:+./-]+(?:\s+[A-Za-z0-9:+./-]+){0,2})$/i,
+  ];
+  for (const re of patterns) {
+    const m = text.match(re);
+    if (!m || !m[1]) continue;
+    const tail = contentWords(m[1]).join(" ");
+    if (tail.length > 0) return tail;
+  }
+  return null;
+}
+
+// Day names/codes often indicate a changed schedule (Fridays -> Tuesdays, UTC -> CET).
+const DAY_NAMES = new Set(["monday","tuesday","wednesday","thursday","friday","saturday","sunday","mon","tue","tues","wed","thu","thur","thurs","fri","sat","sun"]);
+function dayTokens(text: string): string[] {
+  return tokenize(text).filter((t) => DAY_NAMES.has(t));
 }
 
 function templateOverlap(a: string, b: string, shared: string[]): number {
@@ -94,14 +111,45 @@ export function checkContradiction(
   const tailA = preferenceTail(a);
   const tailB = preferenceTail(b);
   const temporal = TEMPORAL.some((t) => a.toLowerCase().includes(t) || b.toLowerCase().includes(t));
+  const daysA = dayTokens(a);
+  const daysB = dayTokens(b);
+  const differentDays = daysA.length > 0 && daysB.length > 0 && !daysA.some((d) => daysB.includes(d));
 
   const base = { sharedTerms };
 
+  const similarity = (opts.similarity ?? ((x, y) => cosine(embed(x), embed(y))))(a, b);
+
+  // Raw copula slot capture (preserves leading preposition) to avoid mixing different aspects
+  // like "is on Monday" vs "is with Alice".
+  const copulaSlot = (text: string): string | null => {
+    const m = text.match(/\b(?:is|are|was|were)\b\s+([A-Za-z0-9:+./-]+(?:\s+[A-Za-z0-9:+./-]+){0,2})$/i);
+    return m?.[1]?.trim().toLowerCase() ?? null;
+  };
+  const slotA = copulaSlot(a);
+  const slotB = copulaSlot(b);
+  const slotPrep = (s: string | null) => s?.match(/^(on|at|in|with|for|from|to|by|about)\b/i)?.[1]?.toLowerCase() ?? null;
+  const sameSlotFrame = !slotA || !slotB || slotPrep(slotA) === slotPrep(slotB);
+
   if (sharedTerms.length < 2) {
+    // Narrow single-term case: same short "subject is value" frame with a clear conflicting value
+    // (e.g. "Plan is Enterprise" vs "Plan is Starter", "owner is Alice" vs "Bob").
+    const differentTail = Boolean(tailA && tailB && tailA !== tailB && sameSlotFrame);
+    const numDiff = numsA.length > 0 && numsB.length > 0 && numsA.join(",") !== numsB.join(",");
+    const codeDiff = codesA.length > 0 && codesB.length > 0 && codesA.join(",") !== codesB.join(",");
+    const tightTemplate = nonNumericOverlap(a, b) >= 0.3 || overlap >= 0.3;
+    if (sharedTerms.length === 1 && tightTemplate && (differentTail || numDiff || codeDiff || differentDays)) {
+      const why = differentTail ? "value/target differs" : codeDiff ? "codes differ" : differentDays ? "day differs" : "numbers differ";
+      return {
+        ...base,
+        candidate: true,
+        kind: temporal ? "update" : "contradiction",
+        confidence: 0.6,
+        reason: `${why} on same subject: ${sharedTerms[0]}`,
+      };
+    }
     return { ...base, candidate: false, kind: "none", confidence: 0, reason: "too few shared content terms" };
   }
 
-  const similarity = (opts.similarity ?? ((x, y) => cosine(embed(x), embed(y))))(a, b);
   if (similarity < gate) {
     return {
       ...base,
@@ -124,31 +172,36 @@ export function checkContradiction(
   }
 
   // Rule 2: same preference/usage frame with a different value.
-  if (tailA && tailB && tailA !== tailB) {
+  if (tailA && tailB && tailA !== tailB && sameSlotFrame) {
     const sameFrame = overlap >= 0.3;
     if (sameFrame) {
+      const numericValue = /\d/.test(tailA) || /\d/.test(tailB);
+      const kind = temporal || numericValue ? "update" : "contradiction";
       return {
         ...base,
         candidate: true,
-        kind: temporal ? "update" : "contradiction",
+        kind,
         confidence: Math.min(0.85, 0.5 + overlap * 0.5),
         reason: `same assertion frame, different value ("${tailA}" vs "${tailB}")`,
       };
     }
   }
 
-  // Rule 3: same topic, different numbers or codes => likely an update.
+  // Rule 3: same topic, different numbers/codes/day => likely an update.
   {
     const topicSim = nonNumericOverlap(a, b);
     const numDiff = numsA.length > 0 && numsB.length > 0 && numsA.join(",") !== numsB.join(",");
     const codeDiff = codesA.length > 0 && codesB.length > 0 && codesA.join(",") !== codesB.join(",");
-    if (topicSim >= 0.2 && (numDiff || codeDiff)) {
+    if (topicSim >= 0.2 && (numDiff || codeDiff || differentDays)) {
+      const what = numDiff ? "numbers" : codeDiff ? "codes" : "schedule/day";
+      const from = numDiff ? numsA.join("/") : codeDiff ? codesA.join("/") : daysA.join("/");
+      const to = numDiff ? numsB.join("/") : codeDiff ? codesB.join("/") : daysB.join("/");
       return {
         ...base,
         candidate: true,
         kind: "update",
         confidence: 0.5 + Math.min(0.25, topicSim * 0.25),
-        reason: `same topic with different ${numDiff ? "numbers" : "codes"} (${(numDiff ? numsA : codesA).join("/")} vs ${(numDiff ? numsB : codesB).join("/")})`,
+        reason: `same topic with different ${what} (${from} vs ${to})`,
       };
     }
   }

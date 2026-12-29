@@ -202,57 +202,143 @@ type EvalConfig = {
   apiKey: string | null;
 };
 
+type ProviderName = "openrouter" | "groq" | "gemini" | "deepseek" | "openai" | "vastai";
+
+const PROVIDER_DEFAULTS: Record<ProviderName, { baseUrl: string; model: string; keyEnv: string }> = {
+  openrouter: { baseUrl: "https://openrouter.ai/api/v1", model: "meta-llama/llama-3.1-8b-instruct:free", keyEnv: "OPENROUTER_API_KEY" },
+  groq: { baseUrl: "https://api.groq.com/openai/v1", model: "llama-3.1-8b-instant", keyEnv: "GROQ_API_KEY" },
+  gemini: { baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.0-flash", keyEnv: "GEMINI_API_KEY" },
+  deepseek: { baseUrl: "https://api.deepseek.com", model: "deepseek-chat", keyEnv: "DEEPSEEK_API_KEY" },
+  openai: { baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini", keyEnv: "OPENAI_API_KEY" },
+  vastai: { baseUrl: "http://localhost:8000/v1", model: "Qwen/Qwen2.5-7B-Instruct", keyEnv: "VASTAI_API_KEY" },
+};
+
+function detectProvider(): ProviderName | null {
+  const p = (process.env.LUMIND_EVAL_PROVIDER ?? "").toLowerCase().trim();
+  if (p in PROVIDER_DEFAULTS) return p as ProviderName;
+  const url = (process.env.LUMIND_EVAL_BASE_URL ?? "").toLowerCase();
+  if (url.includes("openrouter.ai")) return "openrouter";
+  if (url.includes("groq.com")) return "groq";
+  if (url.includes("googleapis.com")) return "gemini";
+  if (url.includes("deepseek.com")) return "deepseek";
+  if (url.includes("api.openai.com")) return "openai";
+  // fallback: first provider with a key
+  for (const name of ["openrouter", "groq", "gemini", "deepseek", "openai"] as const) {
+    if (process.env[PROVIDER_DEFAULTS[name].keyEnv]) return name;
+  }
+  return null;
+}
+
+function pickApiKey(baseUrl: string): string | null {
+  const explicit = process.env.LUMIND_EVAL_API_KEY ?? process.env.OPENAI_API_KEY;
+  const provider = detectProvider();
+  if (provider) {
+    const byProvider = process.env[PROVIDER_DEFAULTS[provider].keyEnv];
+    if (byProvider) return byProvider;
+  }
+  if (explicit) return explicit;
+  const url = baseUrl.toLowerCase();
+  if (url.includes("openrouter.ai")) return process.env.OPENROUTER_API_KEY ?? null;
+  if (url.includes("groq.com")) return process.env.GROQ_API_KEY ?? null;
+  if (url.includes("googleapis.com")) return process.env.GEMINI_API_KEY ?? null;
+  if (url.includes("deepseek.com")) return process.env.DEEPSEEK_API_KEY ?? null;
+  return process.env.OPENROUTER_API_KEY ?? process.env.GROQ_API_KEY ?? process.env.GEMINI_API_KEY ?? process.env.DEEPSEEK_API_KEY ?? null;
+}
+
 function evalConfig(): EvalConfig {
   const answerer = (process.env.LUMIND_EVAL_ANSWERER ?? "extractive").toLowerCase();
   const judge = (process.env.LUMIND_EVAL_JUDGE ?? "containment").toLowerCase();
+  const provider = detectProvider();
+  const defaults = provider ? PROVIDER_DEFAULTS[provider] : null;
+  const providerUpper = provider?.toUpperCase();
+  const providerBase = providerUpper ? process.env[`${providerUpper}_BASE_URL`] : undefined;
+  const providerModel = providerUpper ? process.env[`${providerUpper}_MODEL`] : undefined;
+  // When a provider is explicitly selected, prefer its per-provider settings/defaults over generic vars.
+  const explicitProvider = (process.env.LUMIND_EVAL_PROVIDER ?? "").toLowerCase().trim() in PROVIDER_DEFAULTS;
+  const baseUrl = (explicitProvider ? (providerBase ?? defaults?.baseUrl ?? process.env.LUMIND_EVAL_BASE_URL) : (process.env.LUMIND_EVAL_BASE_URL ?? providerBase ?? defaults?.baseUrl) ?? "https://api.openai.com/v1").replace(/\/$/, "");
   return {
     answerer: answerer === "openai" ? "openai" : "extractive",
     judge: judge === "openai" ? "openai" : "containment",
-    model: process.env.LUMIND_EVAL_MODEL ?? "gpt-4o-mini",
-    baseUrl: (process.env.LUMIND_EVAL_BASE_URL ?? "https://api.openai.com/v1").replace(/\/$/, ""),
-    apiKey: process.env.OPENAI_API_KEY ?? process.env.LUMIND_EVAL_API_KEY ?? null,
+    model: explicitProvider ? (providerModel ?? defaults?.model ?? process.env.LUMIND_EVAL_MODEL ?? "gpt-4o-mini") : (process.env.LUMIND_EVAL_MODEL ?? providerModel ?? defaults?.model ?? "gpt-4o-mini"),
+    baseUrl,
+    apiKey: pickApiKey(baseUrl),
   };
 }
 
-async function llmAnswer(config: EvalConfig, question: string, context: string): Promise<string> {
-  if (!config.apiKey) throw new Error("LUMIND_EVAL_ANSWERER=openai requires OPENAI_API_KEY (or LUMIND_EVAL_API_KEY)");
+const deadProviders = new Set<string>();
+
+async function callChat(config: EvalConfig, messages: { role: string; content: string }[]): Promise<string> {
+  if (!config.apiKey) throw new Error("missing API key");
   const res = await fetch(`${config.baseUrl}/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${config.apiKey}` },
-    body: JSON.stringify({
-      model: config.model,
-      temperature: 0,
-      messages: [
-        { role: "system", content: "Answer the question using only the provided context. Be concise and factual. If the answer is not in context, say \"unknown\"." },
-        { role: "user", content: `Context:\n${context}\n\nQuestion: ${question}\nAnswer:` },
-      ],
-    }),
+    body: JSON.stringify({ model: config.model, temperature: 0, messages }),
   });
-  if (!res.ok) throw new Error(`eval LLM answer failed: ${res.status} ${await res.text().catch(() => "")}`);
-  const json = await res.json() as { choices?: { message?: { content?: string } }[] };
+  const text = await res.text().catch(() => "");
+  if (!res.ok) throw new Error(`${res.status} ${text}`);
+  const json = JSON.parse(text) as { choices?: { message?: { content?: string } }[] };
   return json.choices?.[0]?.message?.content?.trim() ?? "";
+}
+
+function configForProvider(name: ProviderName): EvalConfig {
+  const answerer = (process.env.LUMIND_EVAL_ANSWERER ?? "extractive").toLowerCase();
+  const judge = (process.env.LUMIND_EVAL_JUDGE ?? "containment").toLowerCase();
+  const defaults = PROVIDER_DEFAULTS[name];
+  const upper = name.toUpperCase();
+  const baseUrl = (process.env[`${upper}_BASE_URL`] ?? defaults.baseUrl).replace(/\/$/, "");
+  const model = process.env[`${upper}_MODEL`] ?? defaults.model;
+  const apiKey = process.env[defaults.keyEnv] ?? process.env.LUMIND_EVAL_API_KEY ?? null;
+  return {
+    answerer: answerer === "openai" ? "openai" : "extractive",
+    judge: judge === "openai" ? "openai" : "containment",
+    model,
+    baseUrl,
+    apiKey,
+    provider: name,
+  };
+}
+
+function configsForRun(): EvalConfig[] {
+  const raw = (process.env.LUMIND_EVAL_PROVIDER ?? "").toLowerCase().trim();
+  const names: ProviderName[] = (raw === "all" || raw === "auto" || raw === "")
+    ? (["openrouter", "groq", "gemini", "deepseek", "openai"] as ProviderName[]).filter((n) => !!process.env[PROVIDER_DEFAULTS[n].keyEnv])
+    : raw.split(",").map((s) => s.trim()).filter((p): p is ProviderName => p in PROVIDER_DEFAULTS);
+  const cfgs = names.map(configForProvider).filter((c) => c.apiKey);
+  return cfgs.length ? cfgs : [evalConfig()];
+}
+
+async function withFallback<T>(fn: (config: EvalConfig) => Promise<T>): Promise<T> {
+  const cfgs = configsForRun().filter((c) => !deadProviders.has(c.provider));
+  const list = cfgs.length ? cfgs : configsForRun();
+  let lastErr: unknown = null;
+  for (const config of list) {
+    try {
+      return await fn(config);
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/\b(401|403|404|invalid_request_error|model_not_found|does not exist|no access)\b/i.test(msg)) deadProviders.add(config.provider);
+      console.error(`eval fallback: ${config.provider} failed (${msg.slice(0, 180)})`);
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+}
+
+async function llmAnswer(_config: EvalConfig, question: string, context: string): Promise<string> {
+  return withFallback((config) => callChat(config, [
+    { role: "system", content: "Answer the question using only the provided context. Be concise and factual. If the answer is not in context, say \"unknown\"." },
+    { role: "user", content: `Context:\n${context}\n\nQuestion: ${question}\nAnswer:` },
+  ]));
 }
 
 async function judgeCorrect(config: EvalConfig, question: string, gold: string, answer: string): Promise<boolean> {
   const goldNorm = normalize(gold);
   if (config.judge !== "openai") return goldNorm.length > 0 && normalize(answer).includes(goldNorm);
-  if (!config.apiKey) throw new Error("LUMIND_EVAL_JUDGE=openai requires OPENAI_API_KEY (or LUMIND_EVAL_API_KEY)");
-  const res = await fetch(`${config.baseUrl}/chat/completions`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${config.apiKey}` },
-    body: JSON.stringify({
-      model: config.model,
-      temperature: 0,
-      messages: [
-        { role: "system", content: "You are a strict evaluator. Reply with only YES or NO." },
-        { role: "user", content: `Question: ${question}\nGold answer: ${gold}\nModel answer: ${answer}\n\nIs the model answer correct given the gold answer? Reply YES or NO.` },
-      ],
-    }),
-  });
-  if (!res.ok) throw new Error(`eval judge failed: ${res.status} ${await res.text().catch(() => "")}`);
-  const json = await res.json() as { choices?: { message?: { content?: string } }[] };
-  const text = (json.choices?.[0]?.message?.content ?? "").trim().toUpperCase();
-  return text.startsWith("YES");
+  const verdict = await withFallback((cfg) => callChat(cfg, [
+    { role: "system", content: "You are a strict grader. Reply with YES if the model answer conveys the same factual answer as the gold answer, otherwise NO. Reply with only YES or NO." },
+    { role: "user", content: `Question: ${question}\nGold answer: ${gold}\nModel answer: ${answer}\n\nIs the model answer correct given the gold answer? Reply YES or NO.` },
+  ]));
+  return verdict.trim().toUpperCase().startsWith("YES");
 }
 
 async function runSystem(system: SystemName, evalCase: EvalCase, config: EvalConfig): Promise<AnswerRecord> {

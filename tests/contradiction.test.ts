@@ -61,3 +61,20 @@ test("contradiction: suppression can be turned off per pack", async () => {
   assert.ok(packed.context.includes("5 seconds"));
   lm.close();
 });
+
+test("contradiction: catches common value-slot updates (review-only heuristic)", () => {
+  const cases: [string, string][] = [
+    ["Deploys happen on Fridays.", "Deploys happen on Tuesdays."],
+    ["Plan is Enterprise.", "Plan is Starter."],
+    ["The owner is Alice.", "The owner is Bob."],
+    ["Customer timezone is UTC.", "Customer timezone is CET."],
+  ];
+  for (const [a, b] of cases) {
+    const r = checkContradiction(a, b);
+    assert.equal(r.candidate, true, `expected candidate: ${a} / ${b} (${r.reason})`);
+  }
+
+  // Different aspects of the same subject should not be flagged as contradiction.
+  const aspect = checkContradiction("Meeting is on Monday.", "Meeting is with Alice.");
+  assert.equal(aspect.candidate, false);
+});

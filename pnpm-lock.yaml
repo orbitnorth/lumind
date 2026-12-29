@@ -209,6 +209,8 @@ importers:
 
   packages/adapters: {}
 
+  packages/cli: {}
+
   packages/core: {}
 
   packages/mcp: {}
