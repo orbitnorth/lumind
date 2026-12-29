@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/lumind"><img alt="npm" src="https://img.shields.io/npm/v/lumind?color=7c6cf0" /></a>
-  <a href="#tests"><img alt="tests" src="https://img.shields.io/badge/tests-66%20passing-brightgreen" /></a>
+  <a href="#tests"><img alt="tests" src="https://img.shields.io/badge/tests-69%20passing-brightgreen" /></a>
   <a href="#license-and-open-core"><img alt="license" src="https://img.shields.io/badge/license-Apache--2.0-blue" /></a>
   <a href="#quickstart"><img alt="node" src="https://img.shields.io/badge/node-%3E%3D24-informational" /></a>
   <a href="#mcp-server"><img alt="MCP" src="https://img.shields.io/badge/MCP-stdio-7c6cf0" /></a>
@@ -34,7 +34,7 @@ top of it; nothing destructive happens without an explicit call.
 ```bash
 pnpm install          # once: tokenizer + embedding deps
 pnpm model:fetch      # optional: cache the local MiniLM embedder (~24 MB)
-pnpm test             # 67 tests (1 pgvector suite skipped without a test DB)
+pnpm test             # 70 tests (69 pass, 1 skipped without a test DB)
 pnpm inspector        # memory inspector at http://localhost:3001
 pnpm example:support  # a support agent end to end
 ```
@@ -69,7 +69,7 @@ from source: `pnpm install`, then `pnpm test` / `pnpm inspector`.
 | Context compiler | Quota-first, placement-aware packer with a manifest on every read: tokens, cost, why each item is in or out |
 | Memory quality | Exact-hash, MinHash and embedding dedupe; contradiction review with read-time suppression; PII masking |
 | Policy | Scopes, TTL, redaction, legal hold and size caps - simulated before applied |
-| Interfaces | TypeScript SDK (`get`, `history`, `redact`, `health`, ledger `export`), MCP server over stdio (10 tools, prompts, resources), local web inspector |
+| Interfaces | TypeScript SDK (`get`, `history`, `redact`, `health`, ledger `export`), MCP server over stdio (16 tools, prompts, resources), local web inspector |
 | Runtime | Node 24+, SQLite via `node:sqlite`, local ONNX MiniLM embeddings, exact o200k tokenizer |
 
 ## Why Lumind
@@ -101,7 +101,11 @@ simulated from a disclosed model and E6 is an explicit cost model. Raw numbers a
 
 ## Docs and links
 
+- [CHANGELOG.md](CHANGELOG.md) - notable changes per version
 - [docs/overview.html](docs/overview.html) - self-contained visual overview (open it in a browser)
+- [docs/quickstart.md](docs/quickstart.md) - 5-minute local setup
+- [docs/debug-tutorial.md](docs/debug-tutorial.md) - "Why did my agent say this?"
+- [docs/troubleshooting.md](docs/troubleshooting.md) - hash fallback, single-writer limits, projection drift
 - Website: https://lumind.si
 - npm: https://www.npmjs.com/package/lumind
 - Inspector: `pnpm inspector` -> http://localhost:3001
@@ -164,10 +168,10 @@ override the defaults, and `LUMIND_MODEL_CACHE` moves the cache.
 | `packages/core/` | Types, SQLite ledger, policy engine, scorers, contradiction check, quota packer, manifest, retention simulation, embedding providers and tokenizer |
 | `packages/sdk/` | `createLumind({ dbPath, adapter?, clock?, policy?, cost?, embedding?, tokenizer?, contradictionJudge?, judgeLimits? })` with `remember`, `recall`, `pack`, `inspect`, `forget`, `review`, `resolveReview`, `simulateRetention`, `reembed`, `embeddingStatus`, `list`, `ledger`, `get`, `history`, `redact`, `health`, `export` |
 | `packages/adapters/` | Adapter contract + reusable contract suite, in-memory reference adapter, SQLite adapter, pgvector adapter (`lumind/adapters/pgvector`, `pg` optional peer) |
-| `packages/mcp/` | MCP server over stdio exposing `memory_remember`, `memory_recall`, `memory_pack`, `memory_forget`, `memory_inspect`, `memory_review_list`, `memory_review_resolve`, `memory_health`, `memory_simulate_retention`, `memory_ledger`, plus `memory_pack`/`memory_review` prompts and `lumind://ledger` / `lumind://health` resources |
+| `packages/mcp/` | MCP server over stdio exposing 16 memory tools (remember/recall/pack/forget/inspect/review/health/retention/ledger/manifest/audit/projection), plus `memory_pack`/`memory_review` prompts and `lumind://ledger` / `lumind://health` resources |
 | `evals/` | Eval harness (`pnpm eval`): fixture smoke suite plus a file-based suite with a full-context baseline, per-question files and a labelled offline answerer stand-in |
-| `packages/cli/`, `packages/config/` | Placeholders (README only) for later |
-| `docs/overview.html` | Self-contained visual overview of Lumind (inline CSS/SVG, opens by double-click) |
+| `packages/cli/` | CLI (`node packages/cli/src/cli.ts init|inspect|export|audit`) over the same ledger; `packages/config/` remains a placeholder for later |
+| `docs/` | Self-contained visual overview (overview.html), quickstart, debug tutorial, troubleshooting |
 | `examples/` | Three runnable agents using the SDK end-to-end |
 | `tests/` | `node:test` coverage of the write path, dedupe, contradiction, packer, manifest, forget, retention, adapters, router and the web APIs |
 | `experiments/`, `results/` | The six earlier experiments and their raw JSON (unchanged) |
@@ -271,7 +275,7 @@ npx lumind-mcp --db ./memory.db     # from the npm package
 LUMIND_DB_PATH=./memory.db node packages/mcp/src/server.ts   # from source
 ```
 
-Client configuration:
+Client configuration (generic JSON config):
 
 ```json
 {
@@ -284,6 +288,24 @@ Client configuration:
   }
 }
 ```
+
+Claude Desktop / Cursor (npx, from the npm package):
+
+```json
+{
+  "mcpServers": {
+    "lumind": {
+      "command": "npx",
+      "args": ["-y", "lumind-mcp", "--db", "./memory.db"]
+    }
+  }
+}
+```
+
+The MCP server has no auth unless `LUMIND_MCP_API_KEY` is set; then every request must
+carry `"auth":"<token>"` in its params (or top-level). Threat model: it only
+reads/writes the local ledger DB you point it at, and it is meant for
+single-user local use.
 
 Tools: `memory_remember`, `memory_recall`, `memory_pack`, `memory_forget`, `memory_inspect`,
 `memory_review_list`, `memory_review_resolve`, `memory_health`, `memory_simulate_retention`,
@@ -366,13 +388,14 @@ pnpm test        # node --test "tests/**/*.test.ts"
 Measured result on Node 26.5.0:
 
 ```text
-ℹ tests 67
+ℹ tests 70
 ℹ suites 0
-ℹ pass 66
+ℹ pass 69
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 1
 ℹ todo 0
+ℹ duration_ms 5398.0012
 ```
 
 Coverage: write path and scope isolation, exact and near dedupe, contradiction review and
@@ -390,8 +413,10 @@ is cached.
 
 - The default embedder is a small general-purpose model (MiniLM-L6, 384d). It is not tuned for any
   domain and can still miss paraphrases; dedupe stays review-only. If `data/models` is absent, the
-  labelled hash fallback is used - run `pnpm model:fetch` to get the real model. The API embedding
-  provider is a thin OpenAI-compatible client, not a tested vendor integration.
+  labelled hash fallback is used (`provider: "hash"`, `fallback: true`). The active embedder and fallback
+  warning are visible in `health().embedding` / `health().warnings` and in every pack manifest `embedding`
+  field. Run `pnpm model:fetch` to get the real local model. The API embedding provider is a thin
+  OpenAI-compatible client, not a tested vendor integration.
 - Contradiction rules over-flag: the research example produces several identical "update" reviews
   for distinct papers, and a negation-polarity mismatch can suppress an unrelated memory in the
   pack. E4 measured 0.778 detection at 0.500 false positives for surface rules. Treat

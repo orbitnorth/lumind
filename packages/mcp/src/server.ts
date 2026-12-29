@@ -5,6 +5,8 @@
 // the tools need: initialize, ping, tools, prompts, resources, notifications.
 // stdout is the protocol channel; all logging goes to stderr.
 //
+// Optional auth: set LUMIND_MCP_API_KEY; then every request must carry
+// "auth":"<token>" in its params (or top-level auth).
 // Run: node packages/mcp/src/server.ts --db ./memory.db
 //   or: LUMIND_DB_PATH=./memory.db node packages/mcp/src/server.ts
 
@@ -32,6 +34,7 @@ type Request = {
   id?: JsonRpcId;
   method?: string;
   params?: Record<string, unknown>;
+  auth?: string;
 };
 
 function reply(message: unknown): void {
@@ -111,9 +114,21 @@ function fail(id: JsonRpcId, code: number, message: string, data?: unknown): voi
   reply({ jsonrpc: "2.0", id: id ?? null, error: { code, message, ...(data === undefined ? {} : { data }) } });
 }
 
+const apiKey = process.env.LUMIND_MCP_API_KEY;
+
+function isAuthorized(request: Request): boolean {
+  if (!apiKey) return true;
+  return request.auth === apiKey || (request.params as Record<string, unknown> | undefined)?.auth === apiKey;
+}
+
 async function handle(request: Request): Promise<void> {
   const isNotification = request.id === undefined;
   const id = request.id ?? null;
+
+  if (!isAuthorized(request)) {
+    if (!isNotification) fail(id, -32000, "unauthorized");
+    return;
+  }
 
   if (request.jsonrpc !== "2.0" || typeof request.method !== "string") {
     if (!isNotification) fail(id, -32600, "invalid JSON-RPC request");

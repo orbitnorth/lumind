@@ -4,7 +4,7 @@
 
 ## Test result
 
-<!-- Paste `pnpm test` output (42 passing at the time of writing). -->
+<!-- Paste `pnpm test` output (76 passing at the time of writing). -->
 
 ## Notes
 
