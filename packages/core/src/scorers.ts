@@ -50,13 +50,34 @@ export function checkNearDuplicate(
   const similarity = opts.similarity ?? embeddingSimilarity;
   const label = opts.label ?? "hash-embedding";
 
-  const mh = minhashSimilarity(a, b);
-  if (mh >= mhThreshold) {
-    return { isDuplicate: true, method: "minhash", score: mh, reason: `MinHash Jaccard ${mh.toFixed(2)} >= ${mhThreshold}` };
-  }
+  // Fast pre-check: 3-gram Jaccard cannot reach mhThreshold when unigram sets
+  // barely overlap or lengths differ sharply. Avoid computing expensive 64-hash
+  // MinHash signatures on obviously unrelated peers.
   const em = similarity(a, b);
   if (em >= emThreshold) {
     return { isDuplicate: true, method: "embedding", score: em, reason: `${label} cosine ${em.toFixed(3)} >= ${emThreshold}` };
+  }
+  const minLen = Math.min(a.length, b.length);
+  const maxLen = Math.max(a.length, b.length);
+  if (maxLen > 0 && minLen / maxLen < mhThreshold * 0.5 && em < 0.5) {
+    return { isDuplicate: false, method: "none", score: em, reason: `no duplicate at cosine ${em.toFixed(3)}` };
+  }
+  const wa = a.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  const wb = b.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  if (wa.length > 0 && wb.length > 0) {
+    const sb = new Set(wb);
+    let inter = 0;
+    const sa = new Set(wa);
+    for (const w of sa) if (sb.has(w)) inter++;
+    const union = sa.size + sb.size - inter;
+    if (union > 0 && inter / union < mhThreshold * 0.5) {
+      return { isDuplicate: false, method: "none", score: em, reason: `no duplicate at word Jaccard ${(inter / union).toFixed(2)} / cosine ${em.toFixed(3)}` };
+    }
+  }
+
+  const mh = minhashSimilarity(a, b);
+  if (mh >= mhThreshold) {
+    return { isDuplicate: true, method: "minhash", score: mh, reason: `MinHash Jaccard ${mh.toFixed(2)} >= ${mhThreshold}` };
   }
   return { isDuplicate: false, method: "none", score: Math.max(mh, em), reason: `no duplicate at MinHash ${mh.toFixed(2)} / cosine ${em.toFixed(3)}` };
 }

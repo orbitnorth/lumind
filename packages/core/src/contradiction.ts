@@ -76,13 +76,6 @@ function dayTokens(text: string): string[] {
   return tokenize(text).filter((t) => DAY_NAMES.has(t));
 }
 
-function templateOverlap(a: string, b: string, shared: string[]): number {
-  const wa = new Set(contentWords(a));
-  const wb = new Set(contentWords(b));
-  const union = new Set([...wa, ...wb]);
-  return union.size === 0 ? 0 : shared.length / union.size;
-}
-
 // Topic similarity ignoring numbers, so a changed figure does not hide the
 // fact that two statements are about the same thing.
 function nonNumericOverlap(a: string, b: string): number {
@@ -109,9 +102,28 @@ export function checkContradiction(
   gate = CONTRADICTION_GATE,
   opts: { similarity?: (a: string, b: string) => number; label?: string } = {},
 ): ContradictionCheck {
-  const shared = contentWords(a).filter((w) => contentWords(b).includes(w));
-  const sharedTerms = [...new Set(shared)];
-  const overlap = templateOverlap(a, b, sharedTerms);
+  const wordsA = contentWords(a);
+  const wordsB = contentWords(b);
+  const setA = new Set(wordsA);
+  const setB = new Set(wordsB);
+  const sharedTerms: string[] = [];
+  for (const w of setA) {
+    if (setB.has(w)) sharedTerms.push(w);
+  }
+  const unionSize = setA.size + setB.size - sharedTerms.length;
+  const overlap = unionSize === 0 ? 0 : sharedTerms.length / unionSize;
+  const base = { sharedTerms };
+
+  if (sharedTerms.length === 0) {
+    return { ...base, candidate: false, kind: "none", confidence: 0, reason: "too few shared content terms" };
+  }
+
+  // Fast exit for non-atomic conversational turns that are not near-identical rewrites.
+  const bothAtomic = isAtomicStatement(a) && isAtomicStatement(b);
+  if (!bothAtomic && overlap < 0.7) {
+    return { ...base, candidate: false, kind: "none", confidence: 0, reason: "non-atomic conversational pair below rewrite overlap" };
+  }
+
   const negA = negationCount(a);
   const negB = negationCount(b);
   const numsA = numbers(a);
@@ -124,8 +136,6 @@ export function checkContradiction(
   const daysA = dayTokens(a);
   const daysB = dayTokens(b);
   const differentDays = daysA.length > 0 && daysB.length > 0 && !daysA.some((d) => daysB.includes(d));
-
-  const base = { sharedTerms };
 
   const similarity = (opts.similarity ?? ((x, y) => cosine(embed(x), embed(y))))(a, b);
 
