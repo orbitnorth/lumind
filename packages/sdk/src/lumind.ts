@@ -1263,9 +1263,9 @@ export class LumindClient {
           if (!vals || vals.length===0) continue;
           let hits = 0;
           for (const qt of qTokens) if (vals.some(v => v.includes(qt))) hits++;
-          if (hits > 0) c.score = round(c.score + Math.min(0.15, hits * 0.03), 4);
+          if (hits > 0) c.score = round(c.score + Math.min(0.06, hits * 0.01), 4);
         }
-        candidates.sort((a,b)=>b.score-a.score || a.memory.id.localeCompare(b.memory.id));
+        // keep original order mostly stable; only nudge within ties
       }
     } catch { /* best-effort */ }
 
@@ -1387,6 +1387,9 @@ export class LumindClient {
     if (p === "yesterday") return set(new Date(ref.getTime() - day));
     if (p === "today") return set(ref);
     if (p === "tomorrow") return set(new Date(ref.getTime() + day));
+    if (p === "last week") return set(new Date(ref.getTime() - 7*day));
+    if (p === "last month") return set(new Date(ref.getTime() - 30*day));
+    if (p === "last year") return set(new Date(ref.getTime() - 365*day));
     const m = p.match(/\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(day|days|week|weeks|month|months|year|years)\s+ago\b/);
     if (m) {
       const nMap: Record<string, number> = {one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10};
