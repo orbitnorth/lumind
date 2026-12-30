@@ -26,6 +26,33 @@ export type EmbeddingProvider = {
   kind: EmbeddingProviderKind;
   /** Embed a batch of texts, one vector per text, in order. */
   embed(texts: string[]): Promise<number[][]>;
+  /** Optional asymmetric query embedder (e.g. adds BGE retrieval instruction prefix). */
+  embedQueries?(queries: string[]): Promise<number[][]>;
+};
+
+export type LocalModelSpec = {
+  modelId: string;
+  dimensions: number;
+  /** Optional prefix applied ONLY when embedding search queries (not documents). */
+  queryPrefix?: string;
+  /** Approximate q8 download size for CLI hints. */
+  approxMb: number;
+};
+
+export const KNOWN_LOCAL_MODELS: Record<string, LocalModelSpec> = {
+  "Xenova/all-MiniLM-L6-v2": { modelId: "Xenova/all-MiniLM-L6-v2", dimensions: 384, approxMb: 23 },
+  "Xenova/bge-small-en-v1.5": {
+    modelId: "Xenova/bge-small-en-v1.5",
+    dimensions: 384,
+    queryPrefix: "Represent this sentence for searching relevant passages: ",
+    approxMb: 34,
+  },
+  "Xenova/bge-base-en-v1.5": {
+    modelId: "Xenova/bge-base-en-v1.5",
+    dimensions: 768,
+    queryPrefix: "Represent this sentence for searching relevant passages: ",
+    approxMb: 110,
+  },
 };
 
 export const LOCAL_EMBEDDING_MODEL_ID = "Xenova/all-MiniLM-L6-v2";
@@ -131,7 +158,8 @@ export class LocalOnnxEmbeddingProvider implements EmbeddingProvider {
   constructor(opts: LocalEmbeddingOptions = {}) {
     this.opts = opts;
     this.modelId = opts.modelId ?? LOCAL_EMBEDDING_MODEL_ID;
-    this.dimensions = opts.dimensions ?? LOCAL_EMBEDDING_DIMS;
+    const spec = KNOWN_LOCAL_MODELS[this.modelId];
+    this.dimensions = opts.dimensions ?? spec?.dimensions ?? LOCAL_EMBEDDING_DIMS;
   }
 
   private load(): Promise<FeatureExtractor> {
@@ -169,6 +197,12 @@ export class LocalOnnxEmbeddingProvider implements EmbeddingProvider {
       }
     }
     return out;
+  }
+
+  async embedQueries(queries: string[]): Promise<number[][]> {
+    const prefix = KNOWN_LOCAL_MODELS[this.modelId]?.queryPrefix;
+    if (!prefix) return this.embed(queries);
+    return this.embed(queries.map((q) => `${prefix}${q}`));
   }
 }
 
@@ -242,12 +276,24 @@ export type ResolveEmbeddingOptions = LocalEmbeddingOptions & {
  * - "hash" forces the labelled fallback,
  * - "local" forces the ONNX model (fails loudly if the cache is missing),
  * - "auto" (default) uses the ONNX model when cached, else the hash fallback.
+ *
+ * When LUMIND_EMBEDDING_MODEL / opts.modelId is set, auto will prefer that model
+ * if its cache is present; otherwise it falls back to the default local model
+ * (if cached) and then to the hash fallback.
  */
 export function resolveEmbeddingProvider(choice: EmbeddingChoice = "auto", opts: ResolveEmbeddingOptions = {}): EmbeddingProvider {
   if (choice && typeof choice === "object" && typeof choice.embed === "function") return choice;
   if (choice === "hash") return opts.fallback ?? new HashEmbeddingProvider();
-  if (choice === "local") return new LocalOnnxEmbeddingProvider(opts);
-  if (localModelAvailable(opts)) return new LocalOnnxEmbeddingProvider(opts);
+  const requestedModel = opts.modelId ?? process.env.LUMIND_EMBEDDING_MODEL;
+  if (choice === "local") return new LocalOnnxEmbeddingProvider({ ...opts, modelId: requestedModel ?? opts.modelId });
+  // auto
+  if (requestedModel) {
+    if (localModelAvailable({ ...opts, modelId: requestedModel })) return new LocalOnnxEmbeddingProvider({ ...opts, modelId: requestedModel });
+    // fall through to default model check
+  }
+  if (localModelAvailable({ ...opts, modelId: requestedModel ? (opts.modelId ?? LOCAL_EMBEDDING_MODEL_ID) : opts.modelId })) {
+    return new LocalOnnxEmbeddingProvider({ ...opts, modelId: requestedModel ? (opts.modelId ?? LOCAL_EMBEDDING_MODEL_ID) : opts.modelId });
+  }
   return opts.fallback ?? new HashEmbeddingProvider();
 }
 
