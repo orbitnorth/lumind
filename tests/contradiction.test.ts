@@ -88,3 +88,26 @@ test("contradiction: long conversational chunks with numbered lists are not fals
   const distinctEvents = checkContradiction("I planted tomatoes on May 1.", "I planted marigolds on May 10.");
   assert.equal(distinctEvents.candidate, false, `distinct events falsely flagged: ${distinctEvents.reason}`);
 });
+
+test("contradiction: multi-sentence chat turns, questions, and 'know' != 'now' are not falsely suppressed", () => {
+  // Real failure from 0edc2aef ("know" previously matched substring "now")
+  const knowVsNow = checkContradiction(
+    "Besides great views, I also like hotels with unique features, such as a rooftop pool. Do you know if any of these hotels have those features?",
+    "I like hotels in Miami with great views of the ocean.",
+  );
+  assert.equal(knowVsNow.candidate, false, `know/now false positive: ${knowVsNow.reason}`);
+
+  // Real failure from 6a1eabeb (multi-sentence request with long tail)
+  const runRequest = checkContradiction(
+    "I'm training for another charity 5K run coming up and I was wondering if you could give me some tips on how to improve my endurance. By the way, I'm hoping to beat my personal best time of 25:50 this time around.",
+    "I'm training for another charity 5K run and wondering if you could give me some tips to improve my endurance to beat my personal best time.",
+  );
+  assert.equal(runRequest.candidate, false, `long-tail false positive: ${runRequest.reason}`);
+
+  // Real failure from 830ce83f / gpt4_2312f94c (conversational negation across multi-sentence turns)
+  const chatNegation = checkContradiction(
+    "Miami Beach sounds fun, but I've been there before. My friend Rachel actually just moved back to the suburbs again.",
+    "I am not sure about Miami Beach for this trip. Rachel moved there last year.",
+  );
+  assert.equal(chatNegation.candidate, false, `chat negation false positive: ${chatNegation.reason}`);
+});

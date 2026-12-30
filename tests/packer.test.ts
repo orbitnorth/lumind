@@ -130,3 +130,25 @@ test("packer: pack-time near-duplicate detection is manifest-visible", () => {
   const out = packed.manifest.excluded.find((e) => e.memoryId === second.id);
   assert.equal(out?.reason, "duplicate");
 });
+
+test("packer: dedupeAtPack never collapses near-identical memories with different numbers", () => {
+  const first = mem("mem_pb_old", "I ran a charity 5K and beat my personal best time of 27:12.", "episodic");
+  const second = mem("mem_pb_new", "I ran a charity 5K and beat my personal best time of 25:50.", "episodic");
+  // Force identical vectors (cosine = 1.0) to simulate dense model collapsing numeric updates.
+  const vec = new Float64Array(8).fill(1 / Math.sqrt(8));
+  const vectors = new Map([[first.id, vec], [second.id, vec]]);
+  const packed = packContext(
+    makeInput({
+      dedupeAtPack: true,
+      pinned: [],
+      vectors,
+      sections: [{ name: "all", share: 1 }],
+      candidates: [
+        { memory: first, score: 1, bm25: 10, vector: 0.9, rank: 1 },
+        { memory: second, score: 0.95, bm25: 9.5, vector: 0.9, rank: 2 },
+      ],
+    }),
+  );
+  assert.ok(packed.items.some((i) => i.memoryId === first.id), "older numeric fact kept");
+  assert.ok(packed.items.some((i) => i.memoryId === second.id), "newer numeric update NOT collapsed as duplicate");
+});

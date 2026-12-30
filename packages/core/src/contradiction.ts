@@ -23,7 +23,16 @@ export type ContradictionCheck = {
 };
 
 const NEGATIONS = ["not", "no", "never", "none", "cannot", "without", "n't", "isn't", "doesn't", "don't", "didn't", "wasn't", "won't"];
-const TEMPORAL = ["now", "no longer", "moved", "updated", "changed", "as of", "since", "previously", "formerly", "instead"];
+const TEMPORAL_RE = /\b(?:now|no longer|moved|updated|changed|as of|since|previously|formerly|instead)\b/i;
+
+function isAtomicStatement(text: string): boolean {
+  const t = text.trim();
+  if (t.length === 0 || t.length > 160) return false;
+  if (t.includes("?")) return false;
+  // Multi-sentence conversational turns (e.g. "Thanks! I ran a 5K. Any tips?") are not atomic facts.
+  const sentences = t.split(/[.!]\s+(?=[A-Z0-9"'])/).filter((s) => s.trim().length > 0);
+  return sentences.length <= 1;
+}
 
 function negationCount(text: string): number {
   const toks = tokenize(text);
@@ -54,8 +63,9 @@ function preferenceTail(text: string): string | null {
   for (const re of patterns) {
     const m = text.match(re);
     if (!m || !m[1]) continue;
-    const tail = contentWords(m[1]).join(" ");
-    if (tail.length > 0) return tail;
+    const words = contentWords(m[1]);
+    // Bound value-slot tails so long conversational clauses never pose as slot updates.
+    if (words.length > 0 && words.length <= 4) return words.join(" ");
   }
   return null;
 }
@@ -110,7 +120,7 @@ export function checkContradiction(
   const codesB = codes(b);
   const tailA = preferenceTail(a);
   const tailB = preferenceTail(b);
-  const temporal = TEMPORAL.some((t) => a.toLowerCase().includes(t) || b.toLowerCase().includes(t));
+  const temporal = TEMPORAL_RE.test(a) || TEMPORAL_RE.test(b);
   const daysA = dayTokens(a);
   const daysB = dayTokens(b);
   const differentDays = daysA.length > 0 && daysB.length > 0 && !daysA.some((d) => daysB.includes(d));
@@ -160,12 +170,13 @@ export function checkContradiction(
     };
   }
 
-  // Guard: long conversational chunks share incidental topic words, numbers
-  // (e.g. numbered lists 1/2/3/4), and temporal adverbs ("now"). Only run
-  // heuristic contradiction/update suppression on focused factual statements
-  // or near-identical rewrites.
-  const focusedPair = (a.length <= 280 && b.length <= 280) || overlap >= 0.6;
-  const focusedNegation = (sharedTerms.length <= 8 && (a.length <= 400 && b.length <= 400)) || focusedPair;
+  // Guard: multi-sentence conversational turns, questions, and long chunks share
+  // incidental topic words, numbers (e.g. numbered lists 1/2/3/4), negations
+  // ("not sure", "haven't had a chance"), and words containing "now" ("know").
+  // Only run heuristic contradiction/update suppression on single atomic
+  // declarative assertions or near-identical rewrites.
+  const focusedPair = (isAtomicStatement(a) && isAtomicStatement(b)) || overlap >= 0.7;
+  const focusedNegation = focusedPair;
 
   // Rule 1: negation polarity differs on a shared topic.
   if ((negA > 0) !== (negB > 0) && focusedNegation) {

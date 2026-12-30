@@ -395,6 +395,62 @@ export function isAspectCovered(lowerText: string, aspect: QueryAspect): boolean
   return hits >= Math.max(2, Math.ceil(aspect.terms.length * 0.5));
 }
 
+const FACT_VALUE_RE = /(?:\$\s?\d[\d,.]*|\b\d{1,2}:\d{2}\b|\b\d+(?:\.\d+)?\s*(?:days?|weeks?|months?|years?|hours?|minutes?|%|k|km|miles?|dollars?|lbs?|kg|oz|mg|ml)\b|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}|\b\d{1,2}[\/\-]\d{1,2}(?:[\/\-]\d{2,4})?|\b\d+(?:\.\d+)?\b)/i;
+const BOILERPLATE_SENT_RE = /^(?:i(?:'m| am)\s+(?:happy|glad|sorry)\s+to\s+help|sure[!,.]|certainly[!,.]|of course[!,.]|here\s+(?:are|is)\s+(?:a\s+few|some)|let me know if|feel free to|hope this helps|good luck|great question|thank you|thanks[!,.])/i;
+
+/**
+ * Extract the 1-2 highest-signal sentences from a memory block that match the
+ * query's core terms (and prefer sentences carrying concrete values such as
+ * prices, times, dates, durations, or counts). Used to compile a compact
+ * deterministic Key Facts digest at the top of packed context without dropping
+ * the underlying raw evidence blocks.
+ */
+export function extractKeySentences(
+  text: string,
+  plan: QueryPlan,
+  maxSentences = 2,
+): string[] {
+  const terms = [...new Set([...plan.coreTerms, ...plan.aspects.flatMap((a) => a.terms)])];
+  if (terms.length === 0) return [];
+  const rawSentences = text
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((s) => s.replace(/^[-*•\d.]+\s*/, "").trim())
+    .filter((s) => s.length >= 12 && s.length <= 280);
+  if (rawSentences.length === 0) return [];
+
+  const scored: { sent: string; score: number; idx: number; hasValue: boolean }[] = [];
+  for (let i = 0; i < rawSentences.length; i++) {
+    const sent = rawSentences[i] as string;
+    if (BOILERPLATE_SENT_RE.test(sent)) continue;
+    // Skip generic assistant questions offering help ("Would you like me to...?")
+    if (/\?$/.test(sent) && /^(?:would you|do you want|shall i|can i|have you|did you|are you)\b/i.test(sent)) continue;
+    const lower = sent.toLowerCase();
+    let termHits = 0;
+    for (const t of terms) {
+      if (termMatchesText(lower, t)) termHits++;
+    }
+    if (termHits === 0) continue;
+    const hasValue = FACT_VALUE_RE.test(sent);
+    let aspectHits = 0;
+    for (const a of plan.aspects) {
+      if (aspectMatchScore(lower, a) >= 0.5) aspectHits++;
+    }
+    // Prefer declarative factual statements over long advice headers ending in ":"
+    const colonPenalty = sent.endsWith(":") ? 1.5 : 0;
+    const lenPenalty = sent.length > 200 ? 0.5 : 0;
+    const firstPersonBonus = /\b(?:i|i'm|i've|i'd|my|we|she|he|they)\b/i.test(sent) ? 0.8 : 0;
+    const valueBonus = hasValue ? 1.6 : 0;
+    const score = termHits * 1.5 + aspectHits * 1.2 + valueBonus + firstPersonBonus - colonPenalty - lenPenalty;
+    if (score >= 1.5) {
+      scored.push({ sent, score, idx: i, hasValue });
+    }
+  }
+  if (scored.length === 0) return [];
+  scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+  const picked = scored.slice(0, maxSentences).sort((a, b) => a.idx - b.idx);
+  return picked.map((p) => p.sent);
+}
+
 function stripAspectLead(raw: string): string {
   return raw
     .replace(/^(?:which|what|when|where|who|how\s+many|how\s+long|how\s+much)\b[^,'"]*?(?:first|last|earlier|later|before|after|between|happened|did i|have i|was|were)\b[,:\s]*/i, "")

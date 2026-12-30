@@ -1453,6 +1453,7 @@ export class LumindClient {
       vectors: byMemory,
       embedding: this.embeddingInfo(),
       chronological: useChronological,
+      includeKeyFacts: request.placement === undefined && request.budgetTokens >= 400,
     });
 
     this.db

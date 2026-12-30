@@ -36,6 +36,7 @@ import { HASH_EMBEDDING_DIMS, HASH_EMBEDDING_MODEL_ID, hashEmbed } from "./embed
 import { computeCost } from "./manifest.ts";
 import {
   aspectMatchScore,
+  extractKeySentences,
   isAspectCovered,
   parseReferenceDate,
   planQuery,
@@ -76,6 +77,8 @@ export type PackInput = {
   embedding?: Manifest["embedding"];
   /** Optional chronological ordering hint for temporal queries (only used when caller did not force start/end/sandwich). */
   chronological?: boolean;
+  /** Emit a compact deterministic Key Facts digest above raw evidence blocks (only when budget >= 400 and not forced by placement test). */
+  includeKeyFacts?: boolean;
 };
 
 type Selected = {
@@ -186,7 +189,7 @@ export function packContext(input: PackInput): PackedContext {
   const excluded = new Map<string, ExcludedItem>();
   const seen = new Set<string>();
   const selected: Selected[] = [];
-  const selectedVectors: Float64Array[] = [];
+  const selectedVectors: { memory: Memory; vec: Float64Array }[] = [];
   // Incremental token budget estimate (exact final count is verified after placement).
   let usedApprox = 0;
   let lineCount = 0;
@@ -511,12 +514,19 @@ export function packContext(input: PackInput): PackedContext {
 
     if (input.dedupeAtPack && !section.startsWith("pinned")) {
       const vector = vectorFor(memory);
-      const dup = selectedVectors.findIndex((s) => dot(vector, s) >= PACK_DUPLICATE_THRESHOLD);
+      const memNums = (memory.content.match(/\d+(?:[:.,/-]\d+)*/g) ?? []).sort().join("|");
+      const dup = selectedVectors.findIndex((entry) => {
+        if (dot(vector, entry.vec) < PACK_DUPLICATE_THRESHOLD) return false;
+        // Never collapse two near-identical memories whose numbers/dates/times differ
+        // (e.g. updated "25:50" vs old "27:12", "$400,000" vs "$350,000").
+        const exNums = (entry.memory.content.match(/\d+(?:[:.,/-]\d+)*/g) ?? []).sort().join("|");
+        return memNums === exNums;
+      });
       if (dup >= 0) {
-        exclude(memory.id, "duplicate", `embedding cosine >= ${PACK_DUPLICATE_THRESHOLD} with ${selected[dup]?.memory.id}`);
+        exclude(memory.id, "duplicate", `embedding cosine >= ${PACK_DUPLICATE_THRESHOLD} with ${selectedVectors[dup]?.memory.id}`);
         return 0;
       }
-      selectedVectors.push(vector);
+      selectedVectors.push({ memory, vec: vector });
     }
     const finalReason = wasTruncated ? reason + " (truncated to fit budget)" : reason;
     selected.push({
@@ -716,11 +726,76 @@ export function packContext(input: PackInput): PackedContext {
     }
   }
 
+  const buildKeyFactsLines = (items: Selected[]): string[] => {
+    if (!input.includeKeyFacts || budget < 400 || items.length < 2) return [];
+    const maxDigestTokens = Math.min(600, Math.max(180, Math.floor(budget * 0.22)));
+    const maxLines = 14;
+    const candidates: { ts: number; refIdx: number; refTag: string; dateStr: string; sent: string; score: number; role: string }[] = [];
+    const seenSent = new Set<string>();
+    const asksAssistant = /\b(?:you (?:suggest|recommend|advise|mention|say|said|tell|told|give|gave|list|listed)|recommended|suggested)\b/i.test(input.query);
+    items.forEach((s, i) => {
+      if (s.section === "pinned") return;
+      const isStrong =
+        s.protectedCoverage ||
+        (termBonusById.get(s.memory.id) ?? 0) > 0 ||
+        s.rank <= 20;
+      if (!isStrong) return;
+      const sents = extractKeySentences(s.memory.content, plan, 2);
+      if (sents.length === 0) return;
+      const dateStr = sessionDateOf(s.memory) ?? "undated";
+      const ts = sortTimestampOf(s.memory);
+      const resolved = includeResolvedDates ? resolvedNoteOf(s.memory) : "";
+      const role = typeof s.memory.metadata?.role === "string" ? s.memory.metadata.role : "";
+      const roleBonus = !asksAssistant && role === "user" ? 0.65 : 0;
+      for (const sent of sents) {
+        const key = sent.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+        if (key.length < 8 || seenSent.has(key)) continue;
+        seenSent.add(key);
+        const includeRes = resolved && /\b(?:ago|yesterday|today|tomorrow|last\s+(?:week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b/i.test(sent) ? resolved : "";
+        candidates.push({
+          ts,
+          refIdx: i + 1,
+          refTag: `E${i + 1}`,
+          dateStr,
+          sent: sent + includeRes,
+          score: s.score + (termBonusById.get(s.memory.id) ?? 0) + roleBonus,
+          role,
+        });
+      }
+    });
+    if (candidates.length < 2) return [];
+    // For non-assistant queries in chat stores, prefer concise user statements
+    // in the digest while keeping all assistant blocks below for full support.
+    const userFacts = !asksAssistant ? candidates.filter((c) => c.role === "user") : [];
+    const poolFacts = userFacts.length >= 2 ? userFacts : candidates;
+    // Pick top-scoring lines first, then emit them in strict chronological order (oldest -> newest).
+    poolFacts.sort((a, b) => b.score - a.score || a.ts - b.ts || a.refIdx - b.refIdx);
+    const chosen: typeof candidates = [];
+    let digestTok = 16;
+    for (const c of poolFacts) {
+      if (chosen.length >= maxLines) break;
+      const line = `- [${c.dateStr} | ${c.refTag}] ${c.sent}`;
+      const t = tokenizer.count(line) + 1;
+      if (digestTok + t > maxDigestTokens && chosen.length >= 2) continue;
+      if (digestTok + t > maxDigestTokens) break;
+      chosen.push(c);
+      digestTok += t;
+    }
+    if (chosen.length < 2) return [];
+    chosen.sort((a, b) => a.ts - b.ts || a.refIdx - b.refIdx);
+    return [
+      "## Key Facts (chronological, oldest to newest — later dates supersede earlier ones)",
+      ...chosen.map((c) => `- [${c.dateStr} | ${c.refTag}] ${c.sent}`),
+      "",
+    ];
+  };
+
   const render = (items: Selected[]): string => {
     const useChronoHeader = Boolean(input.chronological && input.placement === "relevance");
     const isPrimaryItem = (s: Selected): boolean =>
       s.protectedCoverage || (termBonusById.get(s.memory.id) ?? 0) > 0 || s.rank <= 6;
-    const linesOut: string[] = [];
+    const keyFactsLines = buildKeyFactsLines(items);
+    const linesOut: string[] = [...keyFactsLines];
     let primaryHeaderAdded = false;
     let supportHeaderAdded = false;
     items.forEach((s, i) => {
