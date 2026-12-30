@@ -515,7 +515,10 @@ export function packContext(input: PackInput): PackedContext {
     }
     return (pos.get(a.memory.id) ?? 0) - (pos.get(b.memory.id) ?? 0);
   });
-  const render = (items: Selected[]): string => items.map((s) => s.line).join("\n");
+  const render = (items: Selected[]): string => items.map((s, i) => {
+    const line = s.line.startsWith("[") ? s.line.replace(/^\[([^\]]+)\]/, `[E${i + 1}|$1]`) : `[E${i + 1}] ${s.line}`;
+    return line;
+  }).join("\n");
   let context = render(arranged);
   let tokens = tokenizer.count(context);
   while (tokens > budget && arranged.length > 0) {
