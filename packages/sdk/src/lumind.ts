@@ -1247,6 +1247,28 @@ export class LumindClient {
       })
       .filter((c): c is NonNullable<typeof c> => c !== null);
 
+    // P4 retrieval fusion: boost candidates with entity/fact matches.
+    try {
+      const qTokens = request.query.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 2);
+      if (qTokens.length > 0 && candidates.length > 0) {
+        const ids = candidates.map(c => c.memory.id);
+        const ph = ids.map(() => "?").join(",");
+        const factRows = this.db.prepare(`SELECT memory_id, value_text, kind FROM memory_facts WHERE memory_id IN (${ph}) AND invalid_at IS NULL`).all(...ids) as any[];
+        const byIdFacts = new Map<string, string[]>();
+        for (const r of factRows) {
+          const arr = byIdFacts.get(r.memory_id) ?? []; arr.push(String(r.value_text||"").toLowerCase()); byIdFacts.set(r.memory_id, arr);
+        }
+        for (const c of candidates) {
+          const vals = byIdFacts.get(c.memory.id);
+          if (!vals || vals.length===0) continue;
+          let hits = 0;
+          for (const qt of qTokens) if (vals.some(v => v.includes(qt))) hits++;
+          if (hits > 0) c.score = round(c.score + Math.min(0.15, hits * 0.03), 4);
+        }
+        candidates.sort((a,b)=>b.score-a.score || a.memory.id.localeCompare(b.memory.id));
+      }
+    } catch { /* best-effort */ }
+
     // Narrow aspect recall union: only for explicit comparison ("X or Y"/"vs"/"which first")
     // to recover missing sides. Capped tightly to avoid noise.
     const isComparison = /\b(which\s+.+\s+(?:first|last|earlier|later)|\b(?:or|vs\.?|versus)\b.+\b(?:first|last|before|after)\b)/i.test(request.query);

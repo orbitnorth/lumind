@@ -520,10 +520,21 @@ export function packContext(input: PackInput): PackedContext {
   let tokens = tokenizer.count(context);
   while (tokens > budget && arranged.length > 0) {
     let worst = 0;
+    const ql = (input.query || "").toLowerCase();
+    const wantsTC = /\b(how long|how many|when|before|after|first|last|days|months|years|hours|date)\b/.test(ql);
+    const evidenceWeight = (s: Selected) => {
+      if (!wantsTC) return 0;
+      const lower = s.memory.content.toLowerCase();
+      const dur = (lower.match(/\b\d+\s+(?:day|days|week|weeks|month|months|year|years|hour|hours|minute|minutes)\b/g) || []).length;
+      const date = (lower.match(/\b(?:january|february|march|april|may|june|july|august|september|october|november|december|\d{1,2}[\/\-]\d{1,2})\b/g) || []).length;
+      return Math.min(0.25, dur * 0.08 + date * 0.03);
+    };
     for (let i = 1; i < arranged.length; i++) {
       const a = arranged[i] as Selected;
       const b = arranged[worst] as Selected;
-      if (a.score < b.score || (a.score === b.score && a.rank > b.rank)) worst = i;
+      const av = a.score + evidenceWeight(a);
+      const bv = b.score + evidenceWeight(b);
+      if (av < bv || (av === bv && a.rank > b.rank)) worst = i;
     }
     const [dropped] = arranged.splice(worst, 1);
     if (dropped) {
