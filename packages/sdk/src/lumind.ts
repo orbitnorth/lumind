@@ -33,6 +33,8 @@ import {
   planQuery,
   decomposeQuery,
   sanitizeSubQueries,
+  resolveReranker,
+  blendRerankScores,
   qualityScore,
   redactPii,
   requestId,
@@ -51,7 +53,7 @@ import {
   reviewId,
   toVector,
 } from "../../core/src/index.ts";
-import type { QueryDecomposer, QueryDecomposerLimits } from "../../core/src/index.ts";
+import type { QueryDecomposer, QueryDecomposerLimits, Reranker, RerankerChoice } from "../../core/src/index.ts";
 import type {
   Adapter,
   AdapterHit,
@@ -127,6 +129,11 @@ export type CreateLumindOptions = {
   /** Optional injected query decomposer (Phase 1). Off by default; deterministic fallback used. */
   queryDecomposer?: QueryDecomposer;
   queryDecomposerLimits?: QueryDecomposerLimits;
+  /** Override local embedding model id (e.g. Xenova/bge-base-en-v1.5). */
+  embeddingModel?: string;
+  /** Optional second-stage reranker (Phase 2). Off by default. */
+  reranker?: RerankerChoice;
+  rerankerOptions?: { topK?: number; alpha?: number; modelId?: string; cacheDir?: string };
   /**
    * Local bounds. `peerCandidates` caps how many same-scope active memories
    * the write path compares for dedupe/contradiction (default 200); reaching
@@ -344,6 +351,9 @@ export class LumindClient {
   private packCounter = 0;
   private queryDecomposer: QueryDecomposer | undefined;
   private maxSubQueries: number;
+  private reranker: Reranker | null;
+  private rerankTopK: number;
+  private rerankAlpha: number;
 
   constructor(options: CreateLumindOptions) {
     if (!options || typeof options.dbPath !== "string" || options.dbPath.length === 0) {
@@ -361,6 +371,7 @@ export class LumindClient {
     const envEmbedding = process.env.LUMIND_EMBEDDING as EmbeddingChoice | undefined;
     this.embedding = resolveEmbeddingProvider(options.embedding ?? envEmbedding ?? "auto", {
       cacheDir: options.modelCacheDir,
+      modelId: options.embeddingModel ?? process.env.LUMIND_EMBEDDING_MODEL,
     });
     const envTokenizer = process.env.LUMIND_TOKENIZER as TokenizerChoice | undefined;
     this.tokenizer = resolveTokenizer(options.tokenizer ?? envTokenizer ?? undefined);
@@ -389,6 +400,12 @@ export class LumindClient {
       throw new LumindError("invalid_request", "createLumind: queryDecomposerLimits.maxSubQueries must be an integer between 0 and 6");
     }
     this.maxSubQueries = maxSubQueries;
+    this.reranker = resolveReranker(
+      options.reranker ?? ((process.env.LUMIND_RERANKER as RerankerChoice | undefined) ?? "off"),
+      { modelId: options.rerankerOptions?.modelId, cacheDir: options.rerankerOptions?.cacheDir ?? options.modelCacheDir },
+    );
+    this.rerankTopK = Math.max(1, Math.min(200, options.rerankerOptions?.topK ?? 40));
+    this.rerankAlpha = Math.max(0, Math.min(1, options.rerankerOptions?.alpha ?? 0.6));
     const peerCandidates = options.limits?.peerCandidates ?? 200;
     if (!Number.isInteger(peerCandidates) || peerCandidates < 1) {
       throw new LumindError("invalid_request", "createLumind: limits.peerCandidates must be a positive integer");
@@ -721,8 +738,10 @@ export class LumindClient {
   }
 
   private async queryVector(query: string): Promise<Float64Array> {
-    const [vector] = await this.embedTexts([query]);
-    return vector as Float64Array;
+    const vectors = this.embedding.embedQueries
+      ? await this.embedding.embedQueries([query])
+      : await this.embedTexts([query]);
+    return toVector(vectors[0] as number[] | Float64Array) as Float64Array;
   }
 
   /**
@@ -1350,13 +1369,16 @@ export class LumindClient {
       subQueries = [];
     }
     if (subQueries.length > 0 && active.length > 0) {
-      const subVectors = await this.embedTexts(subQueries);
+      const subVectors = this.embedding.embedQueries
+        ? await this.embedding.embedQueries(subQueries)
+        : await this.embedTexts(subQueries);
       const perSub = active.length >= 60 ? 8 : 10;
       let added = 0;
       const maxAdded = 16;
       for (let i = 0; i < subQueries.length; i++) {
         const q = subQueries[i]!;
-        const qv = subVectors[i] as Float64Array | undefined;
+        const qvRaw = subVectors[i] as number[] | Float64Array | undefined;
+        const qv = qvRaw ? toVector(qvRaw) : undefined;
         if (!qv) continue;
         const subRank = rankMemories(q, active, request.hybrid ?? "auto", { query: qv, byMemory });
         const hits = subRank.ordered.filter((r) => r.bm25 > 0 || r.vector >= 0.30).slice(0, perSub);
@@ -1481,11 +1503,13 @@ export class LumindClient {
       const perSide = isLargePool ? 4 : 6;
       const maxAdded = isLargePool ? 12 : 16;
       const aspectQueries = plan.aspects.map((a) => a.raw || a.terms.join(" ")).filter((q) => q.length >= 2);
-      const aspectVectors = aspectQueries.length > 0 ? await this.embedTexts(aspectQueries) : [];
+      const aspectVectors = aspectQueries.length > 0
+      ? (this.embedding.embedQueries ? await this.embedding.embedQueries(aspectQueries) : await this.embedTexts(aspectQueries))
+      : [];
       let added = 0;
       for (let ai = 0; ai < aspectQueries.length && added < maxAdded; ai++) {
         const aspectQ = aspectQueries[ai] as string;
-        const aspectVec = aspectVectors[ai] as Float64Array;
+        const aspectVec = toVector(aspectVectors[ai] as number[] | Float64Array);
         const aspectRanking = rankMemories(aspectQ, active, request.hybrid ?? "auto", { query: aspectVec, byMemory });
         let sideAdded = 0;
         for (const r of aspectRanking.ordered.slice(0, perSide)) {
@@ -1616,6 +1640,31 @@ export class LumindClient {
         : defaultSections()
     );
 
+    let rerankerMeta: { modelId: string; candidatesReranked: number; fallback?: boolean } | undefined;
+    if (this.reranker && request.rerank !== false && candidates.length >= 2) {
+      const topN = candidates.slice(0, Math.min(this.rerankTopK, candidates.length));
+      try {
+        const reranked = await this.reranker.rerank(
+          request.query,
+          topN.map((c) => ({ id: c.memory.id, text: c.memory.content })),
+        );
+        const blended = blendRerankScores(
+          topN.map((c) => ({ id: c.memory.id, score: c.score })),
+          reranked,
+          this.rerankAlpha,
+        );
+        for (const c of topN) {
+          const ns = blended.get(c.memory.id);
+          if (ns !== undefined) c.score = round(ns, 4);
+        }
+        candidates.sort((a, b) => b.score - a.score || b.bm25 - a.bm25 || a.memory.id.localeCompare(b.memory.id));
+        candidates.forEach((c, i) => { c.rank = i + 1; });
+        rerankerMeta = { modelId: this.reranker.modelId, candidatesReranked: topN.length };
+      } catch {
+        rerankerMeta = { modelId: this.reranker.modelId, candidatesReranked: 0, fallback: true };
+      }
+    }
+
     const packed = packContext({
       requestId: reqId,
       query: request.query,
@@ -1636,6 +1685,7 @@ export class LumindClient {
         adapterCandidates: adapterHits.length,
         ...(subQueries.length > 0 ? { subQueries } : {}),
         ...(decomposerUsed ? { decomposerUsed: true } : {}),
+        ...(rerankerMeta ? { reranker: rerankerMeta } : {}),
       },
       costModel: resolveCostModel({ ...this.cost, ...(request.cost ?? {}) }),
       outputTokens: request.outputTokens ?? 500,
