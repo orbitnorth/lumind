@@ -282,9 +282,10 @@ export function packContext(input: PackInput): PackedContext {
     }
 
     // Rescue strong dense-vector matches (e.g. synonym/category overlap) that got
-    // bm25 = 0 in RRF fusion ("cocktails" vs "cocktail", "power bank" vs "battery").
-    if (c.bm25 <= 0 && c.vector >= 0.35) {
-      bonus += Math.min(0.14, (c.vector - 0.3) * 0.6);
+    // zero or near-zero bm25 (matching only a common/frequent token like a speaker
+    // name or generic word) so they are not buried behind mediocre keyword hits.
+    if (c.bm25 < 1.0 && c.vector >= 0.35) {
+      bonus += Math.min(0.18, (c.vector - 0.3) * 0.72);
     }
 
     termBonusById.set(c.memory.id, bonus);

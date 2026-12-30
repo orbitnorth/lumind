@@ -1455,16 +1455,24 @@ export class LumindClient {
         .filter((r) => r.bm25 > 0)
         .sort((a, b) => b.bm25 - a.bm25)
         .slice(0, 12);
+      const candById = new Map(candidates.map((c) => [c.memory.id, c]));
       for (const r of [...topByVector, ...topByBm25]) {
+        const existing = candById.get(r.memory.id);
+        if (existing) {
+          existing.score = round(Math.max(existing.score, r.vector * 0.9), 4);
+          continue;
+        }
         if (seenRouteIds.has(r.memory.id)) continue;
         seenRouteIds.add(r.memory.id);
-        candidates.push({
+        const addedItem = {
           memory: r.memory,
           score: round(Math.max(r.score, r.vector * 0.9), 4),
           bm25: r.bm25,
           vector: r.vector,
           rank: candidates.length + 1,
-        });
+        };
+        candidates.push(addedItem);
+        candById.set(r.memory.id, addedItem);
       }
     }
 
