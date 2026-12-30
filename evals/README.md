@@ -93,7 +93,28 @@ node --env-file=.env evals/run.ts -- --suite longmemeval-s --data evals/data/lon
 node --env-file=.env evals/run.ts -- --suite longmemeval-s --data evals/data/longmemeval_oracle.json --limit 100 --systems lumind,full-context,bm25 --out evals/reports/longmemeval-100
 ```
 
-Debug failures (gold-in-context but wrong):
+Debug failures (gold-in-context but wrong vs retrieval miss):
 ```bash
 node evals/dump-failures.ts --report evals/reports/longmemeval-20/answers/lumind
 ```
+
+## Standard eval workflow & release gate
+
+Standard local workflow:
+- **Build distractor haystacks:** `pnpm eval:haystack` (`evals/build-haystack.ts`) builds multi-session haystack datasets from local oracle/session files.
+- **Oracle regression guardrail:** `pnpm eval:guardrail` (`evals/guardrail.ts`) checks exact `has_answer` turn recall (`inPack`, `inDigest`), mean tokens, and p95 pack latency against `evals/baselines/oracle-guardrail.json`.
+- **Haystack / LoCoMo runs:** pass `--suite longmemeval-s` or `--suite locomo` with `--data <path>`, `--stratified`, `--answer-style auto|strict|preference|compose`, and `--systems lumind`.
+- **Failure triage:** `node evals/dump-failures.ts --report <out>/answers/lumind` splits failures into `goldInContextButWrong` vs `retrievalMiss`.
+
+Single release-gate command (typecheck + tests + oracle guardrail + 12-case haystack hash smoke):
+```bash
+pnpm eval:release-gate
+```
+
+Checked-in baselines under `evals/baselines/`:
+- `oracle-guardrail.json` — 30-case stratified oracle baseline (`57/57` `inPack`, `47/57` `inDigest`).
+- `haystack-18-hash-baseline.json` — historical 18-case distractor haystack hash baseline (`27/37` `inPack`).
+
+Decision rule after an external 30–50 case run (LongMemEval-S cleaned or LoCoMo):
+- **~70%+ with high gold-in-context:** tag/publish as validated release.
+- **Below target:** run `evals/dump-failures.ts` to split `retrievalMiss` vs `goldInContextButWrong` and fix only the dominant failure class (avoid noisy heuristics).

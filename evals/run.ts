@@ -125,7 +125,7 @@ function parseArgs(argv: string[]): { suite: string; systems: SystemName[]; out:
   const mode: EvalMode = modeRaw === "legacy" ? "legacy" : "structured";
   const stratified = argv.includes("--stratified") || process.env.LUMIND_EVAL_STRATIFIED === "1";
   const styleRaw = (flag("--answer-style") ?? process.env.LUMIND_EVAL_ANSWER_STYLE ?? "").toLowerCase();
-  const validStyles = new Set(["auto", "factual", "preference", "counting", "temporal"]);
+  const validStyles = new Set(["auto", "strict", "preference", "compose", "factual", "counting", "temporal"]);
   const answerStyle = validStyles.has(styleRaw) ? (styleRaw as AnswerStyle) : undefined;
   return { suite, systems, out, data: flag("--data"), limit: limit && Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : undefined, mode, stratified, answerStyle };
 }

@@ -146,13 +146,28 @@ const { memory } = await lm.remember({
   source: { kind: "chat", trust: "trusted" },
 });
 
-const packed = await lm.pack({ query: "How should I invoice?", scope: { userId: "usr_42" }, budgetTokens: 400 });
+const packed = await lm.pack({
+  query: "How should I invoice?",
+  scope: { userId: "usr_42" },
+  budgetTokens: 400,
+  answerStyle: "auto", // "auto" | "strict" | "preference" | "compose" (also "factual" | "counting" | "temporal")
+});
 console.log(packed.context);
+console.log(packed.manifest.answerStyle, packed.manifest.answerStylePrompt);
+console.log(packed.manifest.composed); // high/medium/low confidence deterministic signals when detected
 console.log(packed.manifest.items, packed.manifest.excluded);
 
 await lm.forget(memory.id, { reason: "customer request" });
 lm.close();
 ```
+
+`answerStyle` guides downstream prompting and is echoed on `packed.manifest.answerStyle` / `packed.manifest.answerStylePrompt`:
+- `"auto"` (default): infers `factual`, `preference`, `counting`, or `temporal` from query phrasing.
+- `"strict"`: strict factual grounding only (say `"unknown"` when absent); `"factual"` is kept as an alias.
+- `"preference"`: tailors recommendations directly to the user's stated preferences and history.
+- `"compose"`: directs the model to verify `## Computed Signals`, deduplicate items, compare normalized dates chronologically, and compute exact totals step by step.
+
+`## Computed Signals` are emitted in `packed.context` only when deterministic composition has `confidence: "high"`; lower-confidence matches stay inspectable on `packed.manifest.composed` and fall back to raw evidence + LLM.
 
 Embeddings: by default Lumind uses a local ONNX MiniLM model (`Xenova/all-MiniLM-L6-v2`,
 384 dimensions) when its files are cached under `data/models`, and the clearly labelled hashed

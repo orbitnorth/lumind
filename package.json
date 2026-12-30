@@ -18,6 +18,7 @@
     "eval": "node evals/run.ts",
     "eval:guardrail": "node evals/guardrail.ts --baseline evals/baselines/oracle-guardrail.json",
     "eval:haystack": "node evals/build-haystack.ts",
+    "eval:release-gate": "tsc --noEmit -p packages/sdk/tsconfig.build.json && pnpm test && pnpm eval:guardrail && node evals/guardrail.ts --data evals/data/longmemeval_haystack_30.json --limit 12 --budget 4000 --embedding hash",
     "test": "node --env-file=tests/test.env --test \"tests/**/*.test.ts\"",
     "build": "pnpm --filter ./packages/sdk build",
     "example:support": "node examples/support-agent/index.ts",
