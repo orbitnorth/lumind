@@ -17,7 +17,14 @@ import {
   type QueryPlan,
 } from "./evidence.ts";
 
-export type AnswerStyle = "auto" | "factual" | "preference" | "counting" | "temporal";
+export type AnswerStyle =
+  | "auto"
+  | "strict"
+  | "preference"
+  | "compose"
+  | "factual"
+  | "counting"
+  | "temporal";
 export type ResolvedAnswerStyle = Exclude<AnswerStyle, "auto">;
 export type ComposeConfidence = "high" | "medium" | "low";
 
@@ -102,10 +109,13 @@ export function answerStyleSystemPrompt(style: ResolvedAnswerStyle): string {
   switch (style) {
     case "preference":
       return "Answer the question by tailoring a concise, helpful suggestion directly to the user's preferences, history, and constraints in the provided context. Only say \"unknown\" if the context contains nothing relevant.";
+    case "compose":
+      return "Answer the question using the provided context and any Computed Signals (verify each cited [E#] block). List distinct matching items or amounts without double-counting, compare normalized dates chronologically (oldest to newest), compute exact totals or differences step by step, and state the final answer concisely. Only say \"unknown\" if required evidence is missing.";
     case "counting":
       return "Answer the question using the provided context. List each distinct matching item or amount with its [E#] tag, avoid double-counting repeated mentions of the same item, compute the exact count or sum step by step, and state the final total concisely.";
     case "temporal":
       return "Answer the question using the provided context and dates. Compare normalized dates chronologically (oldest to newest), compute exact day/week/month differences carefully, and state the final answer concisely. If the required dates are missing, say \"unknown\".";
+    case "strict":
     case "factual":
     default:
       return "Answer the question using only the provided context. Be concise and factual. Give the specific value, name, or number asked for. If the answer is not in context, say \"unknown\".";

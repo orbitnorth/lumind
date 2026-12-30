@@ -181,6 +181,10 @@ test("answerStyle: detection, override, prompt formatting, and confidence guard 
   assert.equal(detectAnswerStyle("Which device did I set up first, the thermostat or router?"), "temporal");
   assert.equal(detectAnswerStyle("What is my Wi-Fi password?"), "factual");
   assert.equal(resolveAnswerStyle("What is my Wi-Fi password?", "preference"), "preference");
+  assert.equal(resolveAnswerStyle("What is my Wi-Fi password?", "strict"), "strict");
+  assert.equal(resolveAnswerStyle("How much did I spend?", "compose"), "compose");
+  assert.ok(answerStyleSystemPrompt("strict").includes("only the provided context"));
+  assert.ok(answerStyleSystemPrompt("compose").includes("Computed Signals"));
   assert.ok(answerStyleSystemPrompt("preference").toLowerCase().includes("preferences"));
   assert.ok(answerStyleSystemPrompt("counting").toLowerCase().includes("double-counting"));
 
