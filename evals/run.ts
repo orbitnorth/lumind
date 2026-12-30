@@ -398,8 +398,12 @@ async function withFallback<T>(fn: (config: EvalConfig) => Promise<T>): Promise<
 }
 
 async function llmAnswer(_config: EvalConfig, question: string, context: string): Promise<string> {
+  const prefMode = process.env.LUMIND_EVAL_PREF_MODE === "1";
+  const systemPrompt = prefMode
+    ? "Answer the question using the provided context. Be concise and factual. Give the specific value/name/number asked for (summing/counting items explicitly when asked). For open-ended recommendation or advice questions, tailor a brief suggestion directly to the user's preferences and history in the context instead of saying unknown. Only say \"unknown\" if the context contains nothing relevant."
+    : "Answer the question using only the provided context. Be concise and factual. Give the specific value/name/number asked for. If the answer is not in context, say \"unknown\".";
   return withFallback((config) => callChat(config, [
-    { role: "system", content: "Answer the question using only the provided context. Be concise and factual. Give the specific value/name/number asked for. If the answer is not in context, say \"unknown\"." },
+    { role: "system", content: systemPrompt },
     { role: "user", content: `Context:\n${context}\n\nQuestion: ${question}\nAnswer:` },
   ]));
 }
