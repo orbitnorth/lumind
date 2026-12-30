@@ -716,8 +716,37 @@ async function main(): Promise<void> {
   const tokenizer = probe.tokenizerInfo();
   probe.close();
 
+  const rawContextTokens = cases.map((c) => {
+    if (mode === "structured" && Array.isArray(c.sessions) && c.sessions.length > 0) {
+      const joined = c.sessions
+        .map((s, si) => {
+          const d = s.date ? ` (date: ${s.date})` : "";
+          const body = s.turns.map((t) => `${t.role ?? "msg"}: ${t.content}`).join("\n");
+          return `=== Session ${si + 1}${d} ===\n${body}`;
+        })
+        .join("\n\n");
+      return tokenEstimate(joined);
+    }
+    return tokenEstimate(c.contexts.join("\n"));
+  });
+  const meanRawContextTokens = Math.round(mean(rawContextTokens));
+
   const answersDir = join(out, "answers");
-  const summaries: { system: SystemName; accuracy: number; meanTokens: number; p95LatencyMs: number; p95RetrievalMs: number; correct: number; goldInContext: number; goldInContextRate: number; byType: Record<string, { correct: number; total: number }> }[] = [];
+  const summaries: {
+    system: SystemName;
+    accuracy: number;
+    correct: number;
+    goldInContext: number;
+    goldInContextRate: number;
+    goldInContextButWrong: number;
+    retrievalMiss: number;
+    meanTokens: number;
+    p95Tokens: number;
+    p95LatencyMs: number;
+    p95RetrievalMs: number;
+    compressionRatio: number;
+    byType: Record<string, { correct: number; total: number }>;
+  }[] = [];
   for (const system of systems) {
     const records: AnswerRecord[] = [];
     for (let i = 0; i < cases.length; i++) {
@@ -730,7 +759,11 @@ async function main(): Promise<void> {
     for (const record of records) {
       writeFileSync(join(answersDir, system, `${record.id}.json`), `${JSON.stringify(record, null, 2)}\n`);
     }
+    const correct = records.filter((r) => r.correct).length;
     const goldInContext = records.filter((r) => r.goldInContext).length;
+    const goldInContextButWrong = records.filter((r) => !r.correct && r.goldInContext).length;
+    const retrievalMiss = records.filter((r) => !r.correct && !r.goldInContext).length;
+    const meanTok = Math.round(mean(records.map((r) => r.tokens)));
     const byType: Record<string, { correct: number; total: number }> = {};
     for (const r of records) {
       const key = r.questionType ?? "unknown";
@@ -741,15 +774,25 @@ async function main(): Promise<void> {
     }
     summaries.push({
       system,
-      accuracy: records.filter((r) => r.correct).length / records.length,
-      meanTokens: Math.round(mean(records.map((r) => r.tokens))),
-      p95LatencyMs: p95(records.map((r) => r.latencyMs)),
-      p95RetrievalMs: p95(records.map((r) => r.retrievalMs)),
-      correct: records.filter((r) => r.correct).length,
+      accuracy: correct / records.length,
+      correct,
       goldInContext,
       goldInContextRate: goldInContext / records.length,
+      goldInContextButWrong,
+      retrievalMiss,
+      meanTokens: meanTok,
+      p95Tokens: Math.round(p95(records.map((r) => r.tokens))),
+      p95LatencyMs: p95(records.map((r) => r.latencyMs)),
+      p95RetrievalMs: p95(records.map((r) => r.retrievalMs)),
+      compressionRatio: meanTok > 0 ? Math.round((meanRawContextTokens / meanTok) * 10) / 10 : 0,
       byType,
     });
+  }
+
+  const fullCtxSummary = summaries.find((s) => s.system === "full-context");
+  const baselineTokens = fullCtxSummary ? fullCtxSummary.meanTokens : meanRawContextTokens;
+  for (const s of summaries) {
+    s.compressionRatio = s.meanTokens > 0 ? Math.round((baselineTokens / s.meanTokens) * 10) / 10 : 0;
   }
 
   const answererLabel = config.answerer === "openai"
@@ -762,14 +805,15 @@ async function main(): Promise<void> {
     `# Lumind eval report - ${suite}`,
     "",
     `Generated: ${new Date().toISOString()}`,
-    `Suite: \`${suite}\` | Mode: \`${mode}\` | Stratified: ${stratified} | Questions: ${cases.length} | Budget: ${PACK_BUDGET} | Systems: ${systems.join(", ")}`,
+    `Suite: \`${suite}\` | Mode: \`${mode}\` | Stratified: ${stratified} | Answer style: \`${answerStyle ?? "default"}\` | Questions: ${cases.length} | Budget: ${PACK_BUDGET} | Systems: ${systems.join(", ")}`,
+    `Full-context baseline mean tokens: ${baselineTokens}${fullCtxSummary ? " (measured)" : " (estimated from raw input)"}`,
     `Embedder: ${embedding.provider}:${embedding.modelId} (${embedding.dimensions}d) | Tokenizer: ${tokenizer.id} (${tokenizer.exact ? "exact" : "estimate"})`,
     `Answerer: ${answererLabel} | Correctness: ${judgeLabel} | Cost: ${costLabel}`,
     "",
-    "| System | Accuracy | Correct | Gold-in-context | Gold-in-ctx rate | Mean tokens | p95 retrieval (ms) | p95 latency (ms) | Cost |",
-    "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+    "| System | Accuracy | Correct | Gold-in-ctx | In-ctx-wrong | Retr-miss | Mean tok | p95 tok | Compression | p95 retr (ms) | p95 total (ms) |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ...summaries.map(
-      (r) => `| ${r.system} | ${r.accuracy.toFixed(3)} | ${r.correct}/${cases.length} | ${r.goldInContext}/${cases.length} | ${r.goldInContextRate.toFixed(3)} | ${r.meanTokens} | ${r.p95RetrievalMs} | ${r.p95LatencyMs} | ${costLabel} |`,
+      (r) => `| ${r.system} | ${r.accuracy.toFixed(3)} | ${r.correct}/${cases.length} | ${r.goldInContext}/${cases.length} (${(r.goldInContextRate * 100).toFixed(1)}%) | ${r.goldInContextButWrong} | ${r.retrievalMiss} | ${r.meanTokens} | ${r.p95Tokens} | ${r.compressionRatio}x | ${r.p95RetrievalMs} | ${r.p95LatencyMs} |`,
     ),
     "",
     "### Breakdown by question type",
@@ -788,7 +832,7 @@ async function main(): Promise<void> {
   writeFileSync(reportPath, lines.join("\n"));
   console.log(`eval (${suite}, mode=${mode}, stratified=${stratified}): wrote ${reportPath}`);
   for (const s of summaries) {
-    console.log(`  ${s.system}: accuracy ${s.accuracy.toFixed(3)} (${s.correct}/${cases.length}), gold-in-context ${s.goldInContext}/${cases.length}, mean tokens ${s.meanTokens}, p95 retrieval ${s.p95RetrievalMs}ms, p95 total ${s.p95LatencyMs}ms`);
+    console.log(`  ${s.system}: accuracy ${s.accuracy.toFixed(3)} (${s.correct}/${cases.length}), gold-in-ctx ${s.goldInContext}/${cases.length}, in-ctx-wrong ${s.goldInContextButWrong}, retr-miss ${s.retrievalMiss}, mean ${s.meanTokens}t (p95 ${s.p95Tokens}t, ${s.compressionRatio}x vs ${baselineTokens}t), p95 retr ${s.p95RetrievalMs}ms, p95 total ${s.p95LatencyMs}ms`);
     console.log(`    by type: ${Object.entries(s.byType).map(([k, v]) => `${k} ${v.correct}/${v.total}`).join(" | ")}`);
   }
 }
