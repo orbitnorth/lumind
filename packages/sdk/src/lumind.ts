@@ -778,7 +778,7 @@ export class LumindClient {
 
     const hash = contentHash(outcome.content);
     const sk = scopeKey(scope);
-    const extracted = this.extractSignals(outcome.content, input.validAt ?? now);
+    const sessionDate = (typeof (input.metadata as any)?.sessionDate === 'string' ? (input.metadata as any).sessionDate : null) || (typeof (input.metadata as any)?.timestamp === 'string' ? (input.metadata as any).timestamp : null); const extracted = this.extractSignals(outcome.content, input.validAt ?? sessionDate ?? now);
     const metadata: Record<string, unknown> = { ...(input.metadata ?? {}) };
     if (!metadata.signals && (extracted.dates.length || extracted.numbers.length || extracted.entities.length)) {
       metadata.signals = extracted;
