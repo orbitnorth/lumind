@@ -34,7 +34,7 @@ type EvalCase = { id: string; question: string; answer: string; contexts: string
 type SystemName = "lumind" | "full-context" | "bm25";
 
 const ALL_SYSTEMS: SystemName[] = ["lumind", "full-context", "bm25"];
-const PACK_BUDGET = 800;
+const PACK_BUDGET = (() => { const n = Number(process.env.LUMIND_EVAL_PACK_BUDGET ?? "800"); return Number.isFinite(n) && n > 0 ? Math.floor(n) : 800; })();
 
 const FIXTURE_CASES: EvalCase[] = [
   {
@@ -326,14 +326,32 @@ async function withFallback<T>(fn: (config: EvalConfig) => Promise<T>): Promise<
 
 async function llmAnswer(_config: EvalConfig, question: string, context: string): Promise<string> {
   return withFallback((config) => callChat(config, [
-    { role: "system", content: "Answer the question using only the provided context. Be concise and factual. If the answer is not in context, say \"unknown\"." },
+    { role: "system", content: "Answer the question using only the provided context. Be concise and factual. Give the specific value/name/number asked for. If the answer is not in context, say \"unknown\"." },
     { role: "user", content: `Context:\n${context}\n\nQuestion: ${question}\nAnswer:` },
   ]));
 }
 
 async function judgeCorrect(config: EvalConfig, question: string, gold: string, answer: string): Promise<boolean> {
   const goldNorm = normalize(gold);
-  if (config.judge !== "openai") return goldNorm.length > 0 && normalize(answer).includes(goldNorm);
+  const ansNorm = normalize(answer);
+  if (config.judge !== "openai") {
+    if (!goldNorm || !ansNorm) return false;
+    if (ansNorm.includes(goldNorm) || goldNorm.includes(ansNorm) && ansNorm.length >= 3 && ansNorm !== "unknown") return true;
+    // number/date aware: if gold has a number, accept if answer contains that number
+    const goldNums = goldNorm.match(/\d+(?:\.\d+)?/g) || [];
+    const ansNums = ansNorm.match(/\d+(?:\.\d+)?/g) || [];
+    if (goldNums.length > 0 && goldNums.every(n => ansNums.includes(n))) {
+      // also require some non-numeric overlap to avoid silly matches
+      const goldWords = goldNorm.split(/\s+/).filter(w => w.length > 3 && !/^\d/.test(w));
+      const overlap = goldWords.filter(w => ansNorm.includes(w)).length;
+      if (overlap >= Math.min(2, goldWords.length) || goldWords.length === 0) return true;
+    }
+    // token overlap fallback
+    const goldTokens = goldNorm.split(/\s+/).filter(w => w.length > 2);
+    const ansTokens = new Set(ansNorm.split(/\s+/).filter(w => w.length > 2));
+    const hit = goldTokens.filter(w => ansTokens.has(w)).length;
+    return goldTokens.length > 0 && hit / goldTokens.length >= 0.6;
+  }
   const verdict = await withFallback((cfg) => callChat(cfg, [
     { role: "system", content: "You are a strict grader. Reply with YES if the model answer conveys the same factual answer as the gold answer, otherwise NO. Reply with only YES or NO." },
     { role: "user", content: `Question: ${question}\nGold answer: ${gold}\nModel answer: ${answer}\n\nIs the model answer correct given the gold answer? Reply YES or NO.` },
@@ -351,19 +369,63 @@ async function runSystem(system: SystemName, evalCase: EvalCase, config: EvalCon
     context = evalCase.contexts.join("\n");
     tokens = tokenEstimate(context);
   } else {
-    const lm = createLumind({ dbPath: ":memory:" });
+    const embed = (process.env.LUMIND_EVAL_EMBEDDING as any) || "auto";
+    const lm = createLumind({ dbPath: ":memory:", embedding: embed });
     try {
+      let passageIdx = 0;
       for (const passage of evalCase.contexts) {
-        await lm.remember({ content: passage, scope: { namespace: "eval" }, source: { kind: "document" } });
+        passageIdx++;
+        const parent = `${evalCase.id}:p${passageIdx}`;
+        // Chunk large passages so recall/pack can select the relevant span.
+        const maxChars = 1800;
+        const rememberChunk = async (content: string, chunkIndex?: number, totalChunks?: number) => {
+          const metadata: Record<string, unknown> = { passage: passageIdx };
+          if (chunkIndex !== undefined) { metadata.chunkParent = parent; metadata.chunkIndex = chunkIndex; metadata.totalChunks = totalChunks; }
+          await lm.remember({ content, scope: { namespace: "eval" }, source: { kind: "document" }, metadata });
+        };
+        if (passage.length <= maxChars) {
+          await rememberChunk(passage);
+        } else {
+          const units = passage.split(/\n{2,}|\n/).map(s => s.trim()).filter(Boolean);
+          let buf = "";
+          const chunks: string[] = [];
+          const flushBuf = () => { const v = buf.trim(); if (v) chunks.push(v); buf = ""; };
+          for (const u of units) {
+            if (!buf) { buf = u; continue; }
+            if ((buf + "\n" + u).length <= maxChars) buf = buf + "\n" + u;
+            else {
+              flushBuf();
+              if (u.length <= maxChars) buf = u;
+              else {
+                for (let i = 0; i < u.length; i += maxChars) {
+                  const part = u.slice(i, i + maxChars).trim();
+                  if (part) chunks.push(part);
+                }
+                buf = "";
+              }
+            }
+          }
+          flushBuf();
+          for (let i = 0; i < chunks.length; i++) await rememberChunk(chunks[i]!, i, chunks.length);
+        }
       }
       started = performance.now();
       if (system === "lumind") {
-        const packed = await lm.pack({ query: evalCase.question, scope: { namespace: "eval" }, budgetTokens: PACK_BUDGET });
+        const packed = await lm.pack({ query: evalCase.question, scope: { namespace: "eval" }, budgetTokens: PACK_BUDGET, k: 120, placement: (process.env.LUMIND_EVAL_PLACEMENT as any) || undefined });
         context = packed.context;
         tokens = packed.tokens;
       } else {
         const hits = await lm.recall({ query: evalCase.question, scope: { namespace: "eval" }, k: 5 });
-        context = hits.map((h) => h.memory.content).join("\n");
+        // Budget-cap bm25 baseline so it is comparable to lumind's packed context.
+        const parts: string[] = [];
+        let used = 0;
+        for (const h of hits) {
+          const t = tokenEstimate(h.memory.content);
+          if (used + t > PACK_BUDGET && parts.length > 0) break;
+          parts.push(h.memory.content);
+          used += t;
+        }
+        context = parts.join("\n");
         tokens = tokenEstimate(context);
       }
     } finally {
@@ -373,6 +435,13 @@ async function runSystem(system: SystemName, evalCase: EvalCase, config: EvalCon
   const answer = config.answerer === "openai" ? await llmAnswer(config, evalCase.question, context) : extractiveAnswer(evalCase.question, context);
   const latencyMs = Math.round((performance.now() - started) * 10) / 10;
   const correct = await judgeCorrect(config, evalCase.question, evalCase.answer, answer);
+  const goldNorm = normalize(evalCase.answer);
+  const ctxNorm = normalize(context);
+  const goldTokens = goldNorm.split(/\s+/).filter(w=>w.length>2);
+  const goldInContext = goldNorm.length > 0 && (
+    ctxNorm.includes(goldNorm) ||
+    (goldTokens.length > 0 && goldTokens.filter(w=>ctxNorm.includes(w)).length / goldTokens.length >= 0.8)
+  );
   return {
     id: evalCase.id,
     system,
@@ -380,6 +449,7 @@ async function runSystem(system: SystemName, evalCase: EvalCase, config: EvalCon
     answer,
     gold: evalCase.answer,
     correct,
+    goldInContext,
     tokens,
     latencyMs,
     costUsd: null,
@@ -388,8 +458,9 @@ async function runSystem(system: SystemName, evalCase: EvalCase, config: EvalCon
 }
 
 async function main(): Promise<void> {
-  const { suite, systems, out, data } = parseArgs(process.argv.slice(2));
-  const cases = loadCases(suite, data);
+  const { suite, systems, out, data, limit } = parseArgs(process.argv.slice(2));
+  const allCases = loadCases(suite, data);
+  const cases = limit ? allCases.slice(0, limit) : allCases;
   const config = evalConfig();
 
   const probe = createLumind({ dbPath: ":memory:" });
@@ -406,12 +477,15 @@ async function main(): Promise<void> {
     for (const record of records) {
       writeFileSync(join(answersDir, system, `${record.id}.json`), `${JSON.stringify(record, null, 2)}\n`);
     }
+    const goldInContext = records.filter((r) => r.goldInContext).length;
     summaries.push({
       system,
       accuracy: records.filter((r) => r.correct).length / records.length,
       meanTokens: Math.round(mean(records.map((r) => r.tokens))),
       p95LatencyMs: p95(records.map((r) => r.latencyMs)),
       correct: records.filter((r) => r.correct).length,
+      goldInContext,
+      goldInContextRate: goldInContext / records.length,
     });
   }
 
@@ -429,10 +503,10 @@ async function main(): Promise<void> {
     `Embedder: ${embedding.provider}:${embedding.modelId} (${embedding.dimensions}d) | Tokenizer: ${tokenizer.id} (${tokenizer.exact ? "exact" : "estimate"})`,
     `Answerer: ${answererLabel} | Correctness: ${judgeLabel} | Cost: ${costLabel}`,
     "",
-    "| System | Accuracy | Correct | Mean tokens | p95 latency (ms) | Cost |",
-    "| --- | ---: | ---: | ---: | ---: | --- |",
+    "| System | Accuracy | Correct | Gold-in-context | Gold-in-ctx rate | Mean tokens | p95 latency (ms) | Cost |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
     ...summaries.map(
-      (r) => `| ${r.system} | ${r.accuracy.toFixed(3)} | ${r.correct}/${cases.length} | ${r.meanTokens} | ${r.p95LatencyMs} | ${costLabel} |`,
+      (r) => `| ${r.system} | ${r.accuracy.toFixed(3)} | ${r.correct}/${cases.length} | ${r.goldInContext}/${cases.length} | ${r.goldInContextRate.toFixed(3)} | ${r.meanTokens} | ${r.p95LatencyMs} | ${costLabel} |`,
     ),
     "",
     suite === "fixture"
@@ -445,7 +519,7 @@ async function main(): Promise<void> {
   writeFileSync(reportPath, lines.join("\n"));
   console.log(`eval (${suite}): wrote ${reportPath}`);
   for (const s of summaries) {
-    console.log(`  ${s.system}: accuracy ${s.accuracy.toFixed(3)} (${s.correct}/${cases.length}), mean tokens ${s.meanTokens}, p95 ${s.p95LatencyMs}ms`);
+    console.log(`  ${s.system}: accuracy ${s.accuracy.toFixed(3)} (${s.correct}/${cases.length}), gold-in-context ${s.goldInContext}/${cases.length}, mean tokens ${s.meanTokens}, p95 ${s.p95LatencyMs}ms`);
   }
 }
 

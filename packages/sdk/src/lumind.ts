@@ -745,6 +745,11 @@ export class LumindClient {
 
     const hash = contentHash(outcome.content);
     const sk = scopeKey(scope);
+    const extracted = this.extractSignals(outcome.content);
+    const metadata: Record<string, unknown> = { ...(input.metadata ?? {}) };
+    if (!metadata.signals && (extracted.dates.length || extracted.numbers.length || extracted.entities.length)) {
+      metadata.signals = extracted;
+    }
     const dupRow = this.db
       .prepare(
         `SELECT * FROM memories
@@ -934,7 +939,7 @@ export class LumindClient {
           outcome.expiresAt,
           outcome.sensitivity,
           importance,
-          JSON.stringify(input.metadata ?? {}),
+          JSON.stringify(metadata),
           JSON.stringify(scores),
           legalHold ? 1 : 0,
         );
@@ -953,7 +958,7 @@ export class LumindClient {
         status: "active",
         sensitivity: outcome.sensitivity,
         importance,
-        metadata: input.metadata ?? {},
+        metadata,
         version: 1,
         lastUsedAt: null,
         useCount: 0,
@@ -1088,6 +1093,52 @@ export class LumindClient {
   }
 
   /**
+   * Remember a long document by splitting it into chunks with parent/index metadata.
+   * Neighbor expansion in pack() can pull adjacent chunks when one is selected.
+   */
+  async rememberChunked(
+    input: RememberInput & { chunk?: { maxChars?: number; overlapChars?: number } },
+    opts: RememberOptions = {},
+  ): Promise<RememberResult[]> {
+    const maxChars = Math.max(200, Math.floor(input.chunk?.maxChars ?? 1800));
+    const overlap = Math.max(0, Math.floor(input.chunk?.overlapChars ?? 0));
+    const content = input.content ?? "";
+    if (content.length <= maxChars) return [await this.remember(input, opts)];
+    const units = content.split(/\n{2,}|\n/).map((s) => s.trim()).filter(Boolean);
+    const chunks: string[] = [];
+    let buf = "";
+    const flush = () => { const v = buf.trim(); if (v) chunks.push(v); buf = ""; };
+    for (const u of units) {
+      if (!buf) { buf = u; continue; }
+      if ((buf + "\n" + u).length <= maxChars) buf = buf + "\n" + u;
+      else {
+        flush();
+        if (u.length <= maxChars) buf = u;
+        else {
+          const step = Math.max(1, maxChars - overlap);
+          for (let i = 0; i < u.length; i += step) {
+            const part = u.slice(i, i + maxChars).trim();
+            if (part) chunks.push(part);
+            if (i + maxChars >= u.length) break;
+          }
+          buf = "";
+        }
+      }
+    }
+    flush();
+    const parent = requestId(`chunk|${content.slice(0, 200)}|${content.length}`);
+    const out: RememberResult[] = [];
+    for (let i = 0; i < chunks.length; i++) {
+      out.push(await this.remember({
+        ...input,
+        content: chunks[i]!,
+        metadata: { ...(input.metadata ?? {}), chunkParent: parent, chunkIndex: i, totalChunks: chunks.length },
+      }, opts));
+    }
+    return out;
+  }
+
+  /**
    * Compile a token-budgeted context. Quota sections are filled first, then
    * leftover goes to relevance; contradictions are suppressed (newer wins);
    * placement decides where the best items land. Returns the context plus a
@@ -1162,6 +1213,10 @@ export class LumindClient {
       })
       .filter((c): c is NonNullable<typeof c> => c !== null);
 
+    // NOTE: per-aspect recall union was tested but regressed/noisy on small
+    // benchmarks (added candidates not reliably selected; can displace evidence).
+    // Keep aspect extraction helper for future coverage-aware integration.
+
     const pinned = active.filter((m) => m.metadata.pin === true);
     const recent = [...active].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 20);
     const suppressed = this.suppressionMap(scope);
@@ -1220,6 +1275,42 @@ export class LumindClient {
     }, now);
     this.touch(packed.items.map((i) => i.memoryId), now);
     return packed;
+  }
+
+  private extractPackAspects(query: string): string[] {
+    const out: string[] = [];
+    for (const m of query.matchAll(/'([^']+)'|"([^"]+)"/g)) {
+      const s = (m[1] || m[2] || "").trim();
+      if (s.length > 2) out.push(s);
+    }
+    const parts = query
+      .split(/\b(?:before|after|between|and|or|vs\.?|versus|compared to|than)\b/i)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 4);
+    if (parts.length >= 2) for (const p of parts) out.push(p);
+    const named = query.match(/\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?|[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,}){0,2}|\d{1,2}[\/-]\d{1,2}(?:[\/-]\d{2,4})?)\b/g) ?? [];
+    for (const n of named) out.push(n.trim());
+    const ql = query.toLowerCase().trim();
+    const seen = new Set<string>();
+    return out
+      .map((s) => s.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, "").replace(/\s+/g, " ").trim())
+      .filter((s) => {
+        const key = s.toLowerCase();
+        if (seen.has(key) || key.length < 3 || key === ql) return false;
+        if (/^(how many|how long|when did|what was|which|who did|did i|where|what|when|how)\b/.test(key)) return false;
+        seen.add(key);
+        return true;
+      })
+      .slice(0, 4);
+  }
+
+  private extractSignals(text: string): { dates: string[]; numbers: string[]; entities: string[]; timePhrases: string[]; durations: string[] } {
+    const dates = [...new Set((text.match(/\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}[\/-]\d{1,2}(?:[\/-]\d{2,4})?|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2}(?:,\s*\d{4})?|\d{1,2}\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\s+\d{4})?)\b/gi) ?? []).map(s => s.trim()))].slice(0, 12);
+    const numbers = [...new Set((text.match(/\b\d+(?:[.,]\d+)?\b/g) ?? []).filter(n => n.length <= 8))].slice(0, 16);
+    const entities = [...new Set((text.match(/\b[A-Z][a-zA-Z0-9']+(?:\s+[A-Z][a-zA-Z0-9']+){0,3}\b/g) ?? []).map(s => s.trim()).filter(s => s.length >= 3 && !/^(I|The|A|An|And|But|Or|If|Then|When|My|We|You|It|This|That|On|In|At|For|To|Of|After|Before|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|April|May|June|July|August|September|October|November|December)\b/.test(s)))].slice(0, 12);
+    const timePhrases = [...new Set((text.match(/\b(?:last\s+(?:week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|yesterday|today|tomorrow|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:day|days|week|weeks|month|months|year|years)\s+ago|this\s+(?:week|month|year))\b/gi) ?? []).map(s=>s.trim().toLowerCase()))].slice(0, 12);
+    const durations = [...new Set((text.match(/\b\d+\s+(?:day|days|week|weeks|month|months|year|years)(?:\s+(?:and\s+)?\d+\s+(?:day|days|week|weeks|month|months|year|years))?\b/gi) ?? []).map(s=>s.trim().toLowerCase()))].slice(0, 12);
+    return { dates, numbers, entities, timePhrases, durations };
   }
 
   // Contradiction suppression is a read-time decision: both memories stay

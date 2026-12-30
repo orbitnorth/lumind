@@ -161,12 +161,15 @@ export function checkContradiction(
   }
 
   // Rule 1: negation polarity differs on a shared topic.
-  if ((negA > 0) !== (negB > 0)) {
+  // Guard: long conversational chunks share many incidental terms; negation
+  // polarity alone is noisy there (false-positive suppression in pack).
+  const focusedNegation = sharedTerms.length <= 8 || (a.length <= 280 && b.length <= 280) || overlap >= 0.6;
+  if ((negA > 0) !== (negB > 0) && focusedNegation) {
     return {
       ...base,
       candidate: true,
       kind: temporal ? "update" : "contradiction",
-      confidence: Math.min(0.8, 0.55 + 0.05 * sharedTerms.length),
+      confidence: Math.min(0.8, 0.55 + 0.05 * Math.min(sharedTerms.length, 8)),
       reason: `negation polarity differs (${negA} vs ${negB} negations) on ${sharedTerms.length} shared terms`,
     };
   }

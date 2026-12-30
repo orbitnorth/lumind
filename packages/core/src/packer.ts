@@ -69,6 +69,7 @@ type Selected = {
   rank: number;
   tokens: number;
   reason: string;
+  line: string;
 };
 
 const PACK_DUPLICATE_THRESHOLD = 0.98;
@@ -88,7 +89,15 @@ function normalizeSections(sections: SectionQuota[]): SectionQuota[] {
 }
 
 function lineOf(memory: Memory, section: string): string {
-  return `[${section}] ${memory.content}`;
+  const meta = (memory.metadata ?? {}) as Record<string, unknown>;
+  const tags: string[] = [];
+  if (typeof meta.passage === "number" || typeof meta.passage === "string") tags.push(`p${String(meta.passage)}`);
+  if (typeof meta.chunkIndex === "number") {
+    const total = typeof meta.totalChunks === "number" ? `/${meta.totalChunks}` : "";
+    tags.push(`c${meta.chunkIndex + 1}${total}`);
+  }
+  const tag = tags.length > 0 ? ` (${tags.join(" ")})` : "";
+  return `[${section}]${tag} ${memory.content}`;
 }
 
 function preview(text: string, n = 72): string {
@@ -136,7 +145,114 @@ export function packContext(input: PackInput): PackedContext {
   const pinnedSorted = [...input.pinned].sort(
     (a, b) => b.importance - a.importance || b.createdAt.localeCompare(a.createdAt),
   );
-  const candidatesSorted = [...input.candidates].sort((a, b) => a.rank - b.rank);
+  const q = (input.query || "").toLowerCase();
+  const qTokens = Array.from(new Set(q.split(/[^a-z0-9]+/).filter(w => w.length > 2)));
+  const qNumbers = ((input.query || "").match(/\d+/g) || []);
+  const wantsTime = /\b(when|what time|how long|how many days|how many months|how many hours|before|after|first|last|ago|date)\b/.test(q);
+  const wantsCount = /\b(how many|how much|total|number of|count)\b/.test(q);
+  const wantsComparison = /\b(which .* first|which .* last|before|after|compared to|or|vs|versus)\b/.test(q);
+  const lexical = (text: string, memory?: Memory) => {
+    const metaSignals = (memory?.metadata as any)?.signals;
+    const signalText = metaSignals ? ` ${[...(metaSignals.entities ?? []), ...(metaSignals.dates ?? []), ...(metaSignals.numbers ?? []), ...(metaSignals.timePhrases ?? []), ...(metaSignals.durations ?? [])].join(" ")}` : "";
+    const lower = (text + signalText).toLowerCase();
+    let s = 0;
+    for (const tok of qTokens) if (lower.includes(tok)) s += /\d/.test(tok) ? 2 : (tok.length > 5 ? 1.5 : 1);
+    for (const n of qNumbers) if (lower.includes(n)) s += 3;
+    if (wantsTime) {
+      const timeHits = (lower.match(/\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|march|april|may|june|july|august|september|october|november|december|\d{1,2}:\d{2}|\d{1,2}\s*(?:am|pm)|\d{1,2}\/\d{1,2}|\d{4}|ago|days?|weeks?|months?|years?|hours?|minutes?)\b/g) || []).length;
+      s += Math.min(8, timeHits * 0.9);
+      const durationHits = (lower.match(/\b\d+\s+(?:day|days|week|weeks|month|months|year|years|hour|hours|minute|minutes)\b/g) || []).length;
+      s += Math.min(6, durationHits * 2);
+    }
+    if (wantsCount) {
+      const countHits = (lower.match(/\b\d+\b/g) || []).length;
+      s += Math.min(5, countHits * 0.6);
+      const durationHits = (lower.match(/\b\d+\s+(?:day|days|week|weeks|month|months|year|years|time|times|people|items|events)\b/g) || []).length;
+      s += Math.min(4, durationHits * 1.5);
+    }
+    if (wantsComparison) {
+      const actionHits = (lower.match(/\b(bought|purchased|got|ordered|started|set up|installed|attended|went|signed up|booked|received|finished|completed|cleaned)\b/g) || []).length;
+      s += Math.min(4, actionHits * 0.8);
+    }
+    return s;
+  };
+  const lexicalById = new Map(input.candidates.map((c) => [c.memory.id, lexical(c.memory.content, c.memory)]));
+  const maxLex = Math.max(1, ...lexicalById.values());
+  const baseCombined = (c: PackCandidate) => c.score + 0.45 * ((lexicalById.get(c.memory.id) ?? 0) / maxLex);
+
+  // Extract query aspects for coverage (comparison questions need evidence for each side).
+  const aspectTerms = (): string[][] => {
+    const q = (input.query || "").trim();
+    const aspects: string[][] = [];
+    const stop = new Set(["which","what","when","where","who","whom","how","have","had","has","been","many","much","long","before","after","first","last","happened","event","events","purchase","purchased","device","item","items","started","start","attend","attended","did","does","the","with","that","from","were","was","took","take","care","than","more","most","less","least","between","about","into","over","under","during","month","year","week","day","days","months","years","time","ago","total","number","count"]);
+    const norm = (s: string) => s.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 2 && !stop.has(w));
+
+    // quoted phrases
+    for (const m of q.matchAll(/"([^"]+)"|'([^']+)'/g)) {
+      const p = norm(m[1] || m[2] || "");
+      if (p.length) aspects.push(p.slice(0, 5));
+    }
+    // Capitalized multi-word names / products (>=2 tokens, avoid sentence-start-only singletons)
+    for (const m of q.matchAll(/\b([A-Z][a-zA-Z0-9]+(?:\s+[A-Z0-9][a-zA-Z0-9.]+){1,4})/g)) {
+      const p = norm(m[1]);
+      if (p.length >= 2) aspects.push(p.slice(0, 5));
+    }
+    // comparison split (only when explicit comparison cue exists)
+    if (/\b(or|vs\.?|versus|before|after|first|last|compared to|between)\b/i.test(q)) {
+      const parts = q.split(/\b(?:or|vs\.?|versus|and|before|after|compared to|between)\b/i).map(s => s.trim()).filter(s => s.length > 3);
+      if (parts.length >= 2) {
+        for (const part of parts) {
+          const p = norm(part);
+          if (p.length >= 2) aspects.push(p.slice(0, 4));
+        }
+      }
+    }
+    // dedupe aspects
+    const seenA = new Set<string>();
+    return aspects.filter(a => { const k=a.join(" "); if(seenA.has(k) || a.length===0) return false; seenA.add(k); return true; }).slice(0, 4);
+  };
+  const aspects = aspectTerms();
+  const aspectCovered = (text: string, aspect: string[]) => {
+    const lower = text.toLowerCase();
+    let hits = 0;
+    for (const t of aspect) if (lower.includes(t)) hits++;
+    return hits >= Math.min(2, aspect.length) || (aspect.length === 1 && hits === 1);
+  };
+
+  // Greedy MMR+coverage ordering.
+  const remaining = [...input.candidates];
+  const ordered: PackCandidate[] = [];
+  const coveredAspects = new Set<number>();
+  while (remaining.length > 0) {
+    let bestIdx = 0;
+    let bestVal = -Infinity;
+    for (let i = 0; i < remaining.length; i++) {
+      const c = remaining[i];
+      const rel = baseCombined(c);
+      // redundancy penalty vs already ordered
+      let maxSim = 0;
+      const cv = vectorFor(c.memory);
+      for (let j = Math.max(0, ordered.length - 12); j < ordered.length; j++) {
+        const ov = vectorFor(ordered[j].memory);
+        const sim = dot(cv, ov);
+        if (sim > maxSim) maxSim = sim;
+      }
+      // coverage bonus for uncovered aspects
+      let covBonus = 0;
+      for (let ai = 0; ai < aspects.length; ai++) {
+        if (coveredAspects.has(ai)) continue;
+        if (aspectCovered(c.memory.content, aspects[ai])) covBonus += 0.12;
+      }
+      const val = rel - 0.25 * maxSim + covBonus;
+      if (val > bestVal) { bestVal = val; bestIdx = i; }
+    }
+    const [picked] = remaining.splice(bestIdx, 1);
+    ordered.push(picked);
+    for (let ai = 0; ai < aspects.length; ai++) {
+      if (!coveredAspects.has(ai) && aspectCovered(picked.memory.content, aspects[ai])) coveredAspects.add(ai);
+    }
+  }
+  const candidatesSorted = ordered;
 
   const listFor = (section: SectionQuota): Memory[] => {
     if (section.filter?.pinned) return pinnedSorted;
@@ -150,6 +266,95 @@ export function packContext(input: PackInput): PackedContext {
     return candidatesSorted.map((c) => c.memory);
   };
 
+  const truncateToFit = (memory: Memory, section: string, capLeft: number | null): { line: string; tokens: number; nextUsed: number } | null => {
+    // Leave room for the section prefix and a truncation marker.
+    const base = lineOf(memory, section);
+    const prefix = base.endsWith(memory.content) ? base.slice(0, base.length - memory.content.length) : `[${section}] `;
+    const marker = " ...[truncated]";
+    const overhead = tokenizer.count(prefix + marker);
+    const room = Math.max(0, Math.min(capLeft ?? budget, budget - (used + overhead + (lines.length > 0 ? 1 : 0))));
+    if (room <= 20) return null;
+
+    // Pick a window that best matches the query (so we don't keep only the head).
+    const content = memory.content;
+    const q = (input.query || "").toLowerCase();
+    const qWords = q.split(/[^a-z0-9]+/).filter((w) => w.length > 2);
+    const wantsTime = /\b(when|what time|how long|how many days|how many months|how many hours|before|after|first|last|ago|date)\b/.test(q);
+    const wantsCount = /\b(how many|how much|total|number of|count)\b/.test(q);
+    let start = 0;
+    if (qWords.length > 0 && content.length > 400) {
+      const lower = content.toLowerCase();
+      const weight = (w: string) => (/\d/.test(w) ? 5 : w.length > 5 ? 2 : 1);
+      const scoreWindow = (window: string) => {
+        let score = 0;
+        for (const w of qWords) if (window.includes(w)) score += weight(w);
+        if (wantsTime || wantsCount) {
+          const dur = (window.match(/\b\d+\s+(?:day|days|week|weeks|month|months|year|years|hour|hours|minute|minutes)\b/g) || []).length;
+          score += Math.min(8, dur * 4);
+          const dates = (window.match(/\b(?:january|february|march|april|may|june|july|august|september|october|november|december|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d{1,2}[\/\-]\d{1,2}(?:[\/\-]\d{2,4})?)\b/g) || []).length;
+          score += Math.min(4, dates * 1.5);
+        }
+        return score;
+      };
+      let bestPos = 0;
+      let bestScore = -1;
+      // sample candidate positions
+      const step = Math.max(80, Math.floor(content.length / 40));
+      for (let pos = 0; pos < content.length; pos += step) {
+        const score = scoreWindow(lower.slice(pos, pos + 1200));
+        if (score > bestScore) { bestScore = score; bestPos = pos; }
+      }
+      // also check exact positions of specific query words
+      for (const w of qWords) {
+        const bonus = weight(w);
+        if (bonus < 2) continue;
+        let from = 0;
+        while (true) {
+          const idx = lower.indexOf(w, from);
+          if (idx < 0) break;
+          const pos = Math.max(0, idx - 200);
+          const score = scoreWindow(lower.slice(pos, pos + 1200));
+          if (score > bestScore) { bestScore = score; bestPos = pos; }
+          from = idx + w.length;
+        }
+      }
+      start = bestPos;
+    }
+
+    // Binary search on character length (end) from chosen start.
+    let lo = 0;
+    let hi = content.length - start;
+    let best: { line: string; tokens: number; nextUsed: number } | null = null;
+    while (lo <= hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      const slice = (start > 0 ? "…" : "") + content.slice(start, start + mid).trimEnd() + marker;
+      const candidate = prefix + slice;
+      const tokens = tokenizer.count(candidate);
+      const nextUsed = tokenizer.count([...lines, candidate].join("\n"));
+      const capOk = capLeft === null || tokens <= capLeft;
+      if (capOk && nextUsed <= budget) {
+        best = { line: candidate, tokens, nextUsed };
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    // fallback: try from start if windowed attempt failed
+    if (!best && start > 0) {
+      let lo2 = 0, hi2 = content.length;
+      while (lo2 <= hi2) {
+        const mid = Math.floor((lo2 + hi2) / 2);
+        const candidate = prefix + content.slice(0, mid).trimEnd() + marker;
+        const tokens = tokenizer.count(candidate);
+        const nextUsed = tokenizer.count([...lines, candidate].join("\n"));
+        const capOk = capLeft === null || tokens <= capLeft;
+        if (capOk && nextUsed <= budget) { best = { line: candidate, tokens, nextUsed }; lo2 = mid + 1; }
+        else hi2 = mid - 1;
+      }
+    }
+    return best;
+  };
+
   // Returns the tokens added, or 0 when the item was not selected.
   const trySelect = (memory: Memory, section: string, capLeft: number | null, reason: string): number => {
     if (seen.has(memory.id)) return 0;
@@ -160,18 +365,28 @@ export function packContext(input: PackInput): PackedContext {
         return 0;
       }
     }
-    const line = lineOf(memory, section);
-    const tokens = tokenizer.count(line);
-    if (capLeft !== null && tokens > capLeft) {
-      exclude(memory.id, "budget", `${section} cap ${capLeft} would be exceeded (${tokens} tok)`);
-      return 0;
+    let line = lineOf(memory, section);
+    let tokens = tokenizer.count(line);
+    let nextUsed = tokenizer.count([...lines, line].join("\n"));
+    let wasTruncated = false;
+
+    const overCap = capLeft !== null && tokens > capLeft;
+    const overTotal = nextUsed > budget;
+    if (overCap || overTotal) {
+      // If the full memory doesn't fit, try a truncated version so relevant evidence is not dropped entirely.
+      const truncated = truncateToFit(memory, section, capLeft);
+      if (truncated) {
+        line = truncated.line;
+        tokens = truncated.tokens;
+        nextUsed = truncated.nextUsed;
+        wasTruncated = true;
+      } else {
+        if (overCap) exclude(memory.id, "budget", `${section} cap ${capLeft} would be exceeded (${tokens} tok)`);
+        else exclude(memory.id, "budget", `total budget ${budget} would be exceeded (${nextUsed} tok)`);
+        return 0;
+      }
     }
-    // Exact check: tokenize the context as it would be emitted.
-    const nextUsed = tokenizer.count([...lines, line].join("\n"));
-    if (nextUsed > budget) {
-      exclude(memory.id, "budget", `total budget ${budget} would be exceeded (${nextUsed} tok)`);
-      return 0;
-    }
+
     if (input.dedupeAtPack && !section.startsWith("pinned")) {
       const vector = vectorFor(memory);
       const dup = selectedVectors.findIndex((s) => dot(vector, s) >= PACK_DUPLICATE_THRESHOLD);
@@ -181,7 +396,8 @@ export function packContext(input: PackInput): PackedContext {
       }
       selectedVectors.push(vector);
     }
-    selected.push({ memory, section, score: section.startsWith("pinned") ? 1 : scoreOf(memory.id), rank: rankOf(memory.id), tokens, reason });
+    const finalReason = wasTruncated ? reason + " (truncated to fit budget)" : reason;
+    selected.push({ memory, section, score: section.startsWith("pinned") ? 1 : scoreOf(memory.id), rank: rankOf(memory.id), tokens, reason: finalReason, line });
     lines.push(line);
     seen.add(memory.id);
     excluded.delete(memory.id);
@@ -206,6 +422,67 @@ export function packContext(input: PackInput): PackedContext {
     }
   }
 
+  // 1b. Coverage pass: ensure multi-aspect queries include evidence for each aspect.
+  if (aspects.length > 1) {
+    const covered = new Set<number>();
+    for (const s of selected) {
+      for (let ai = 0; ai < aspects.length; ai++) {
+        if (!covered.has(ai) && aspectCovered(s.memory.content, aspects[ai])) covered.add(ai);
+      }
+    }
+    const relevantSection = sections.find((s) => s.name === "relevant") ?? sections.find((s) => !s.filter?.pinned) ?? sections[0];
+    const relName = relevantSection?.name ?? "relevant";
+    const relCap = Math.floor(budget * (relevantSection?.share ?? 0.7));
+    let relUsed = sectionUsed.get(relName) ?? 0;
+    for (let ai = 0; ai < aspects.length; ai++) {
+      if (covered.has(ai)) continue;
+      const pick = candidatesSorted.find((c) => !seen.has(c.memory.id) && aspectCovered(c.memory.content, aspects[ai]));
+      if (!pick) continue;
+      const capLeft = Math.max(0, relCap - relUsed);
+      // allow borrowing from total budget even if section cap is tight
+      const added = trySelect(pick.memory, relName, capLeft > 0 ? capLeft : null, `coverage: aspect ${ai + 1}/${aspects.length} "${aspects[ai].slice(0, 3).join(" ")}"`);
+      if (added > 0) { relUsed += added; covered.add(ai); }
+    }
+  }
+
+  // 1c. Temporal/count evidence pass: include chunks with explicit duration/count patterns.
+  if (/\b(how long|how many|how much time)\b/i.test(input.query || "")) {
+    const relName2 = (sections.find((s) => s.name === "relevant") ?? sections[0])?.name ?? "relevant";
+    const relCap2 = Math.floor(budget * ((sections.find((s) => s.name === relName2)?.share ?? 0.7)));
+    let relUsed2 = sectionUsed.get(relName2) ?? 0;
+    const durRe = /\b\d+\s+(?:day|days|week|weeks|month|months|year|years|hour|hours|minute|minutes)\b/i;
+    for (const c of candidatesSorted) {
+      if (seen.has(c.memory.id)) continue;
+      if (!durRe.test(c.memory.content)) continue;
+      const lower = c.memory.content.toLowerCase();
+      const qTerms = (input.query || "").toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 3);
+      const shared = qTerms.filter(w => lower.includes(w)).length;
+      if (shared < 2 && qTerms.length > 1) continue;
+      const capLeft = Math.max(0, relCap2 - relUsed2);
+      const added = trySelect(c.memory, relName2, capLeft > 0 ? capLeft : null, "evidence: duration/count pattern match");
+      if (added > 0) { relUsed2 += added; if (relUsed2 >= relCap2) break; }
+    }
+  }
+
+  // 1c. Neighbor expansion: when a selected chunk has chunk metadata, pull adjacent chunks.
+  const selectedSnapshot = [...selected];
+  for (const s of selectedSnapshot) {
+    if (used >= budget) break;
+    const parent = typeof s.memory.metadata?.chunkParent === "string" ? (s.memory.metadata.chunkParent as string) : null;
+    const idx = typeof s.memory.metadata?.chunkIndex === "number" ? (s.memory.metadata.chunkIndex as number) : null;
+    if (!parent || idx === null) continue;
+    const neighbors = [...pool.values()].filter((m) => {
+      if (seen.has(m.id)) return false;
+      const p = typeof m.metadata?.chunkParent === "string" ? (m.metadata.chunkParent as string) : null;
+      const i = typeof m.metadata?.chunkIndex === "number" ? (m.metadata.chunkIndex as number) : null;
+      return p === parent && i !== null && Math.abs(i - idx) === 1;
+    }).sort((a,b)=> (Math.abs(((a.metadata?.chunkIndex as number)??0)-idx) - Math.abs(((b.metadata?.chunkIndex as number)??0)-idx)));
+    for (const n of neighbors) {
+      if (used >= budget) break;
+      trySelect(n, s.section, null, `neighbor: adjacent to ${s.memory.id} (chunk ${String(n.metadata?.chunkIndex)})`);
+    }
+  }
+
   // 2. Leftover goes to relevance order (E5's quotaPack does the same).
   const fillStart = used;
   for (const c of candidatesSorted) {
@@ -226,7 +503,19 @@ export function packContext(input: PackInput): PackedContext {
   //    rearrangement can change the count; trim the weakest items until the
   //    emitted context fits the budget.
   let arranged = arrange(selected, input.placement);
-  const render = (items: Selected[]): string => items.map((s) => lineOf(s.memory, s.section)).join("\n");
+  // Keep chunk siblings in order for coherence.
+  const pos = new Map(arranged.map((s, i) => [s.memory.id, i]));
+  arranged = [...arranged].sort((a, b) => {
+    const pa = typeof a.memory.metadata?.chunkParent === "string" ? (a.memory.metadata.chunkParent as string) : null;
+    const pb = typeof b.memory.metadata?.chunkParent === "string" ? (b.memory.metadata.chunkParent as string) : null;
+    if (pa && pb && pa === pb) {
+      const ia = typeof a.memory.metadata?.chunkIndex === "number" ? (a.memory.metadata.chunkIndex as number) : 0;
+      const ib = typeof b.memory.metadata?.chunkIndex === "number" ? (b.memory.metadata.chunkIndex as number) : 0;
+      return ia - ib;
+    }
+    return (pos.get(a.memory.id) ?? 0) - (pos.get(b.memory.id) ?? 0);
+  });
+  const render = (items: Selected[]): string => items.map((s) => s.line).join("\n");
   let context = render(arranged);
   let tokens = tokenizer.count(context);
   while (tokens > budget && arranged.length > 0) {
