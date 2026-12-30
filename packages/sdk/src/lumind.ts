@@ -590,13 +590,27 @@ export class LumindClient {
     const sk = scopeKey(memory.scope);
     const add = (kind: string, value: string, subject: string | null = null, predicate: string | null = null, object: string | null = null) => {
       const id = memoryId(contentHash(memory.id + "|" + kind + "|" + value), memory.scope, at, 0);
+      // temporal invalidation: invalidate older active fact for same scope+kind+subject+predicate
+      if (subject && predicate) {
+        this.db.prepare(`UPDATE memory_facts SET invalid_at = ? WHERE scope_key=? AND kind=? AND subject=? AND predicate=? AND invalid_at IS NULL AND memory_id <> ?`)
+          .run(at, sk, kind, subject, predicate, memory.id);
+      }
       insert.run(id, memory.id, sk, kind, subject, predicate, object, value, memory.validAt, memory.invalidAt, 0.6, at);
     };
     for (const d of (signals.dates ?? []).slice(0,8)) add("date", String(d));
     for (const n of (signals.numbers ?? []).slice(0,8)) add("number", String(n));
-    for (const e of (signals.entities ?? []).slice(0,8)) add("entity", String(e), String(e), "mentioned_in", memory.id);
+    for (const e of (signals.entities ?? []).slice(0,8)) {
+      add("entity", String(e), String(e), "mentioned_in", memory.id);
+      const entId = memoryId(contentHash(sk + "|entity|" + String(e).toLowerCase()), memory.scope, at, 0);
+      try { this.db.prepare(`INSERT OR IGNORE INTO memory_entities (id, scope_key, name, kind, created_at) VALUES (?, ?, ?, ?, ?)`).run(entId, sk, String(e), "entity", at); } catch {}
+    }
     for (const d of (signals.durations ?? []).slice(0,8)) add("duration", String(d));
     for (const t of (signals.timePhrases ?? []).slice(0,8)) add("time_phrase", String(t));
+    for (const d of (signals.normalizedDates ?? []).slice(0,8)) add("date_normalized", String(d));
+    try {
+      this.db.prepare(`INSERT OR REPLACE INTO memory_episodes (id, memory_id, scope_key, content, occurred_at, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
+        .run(memory.id + ":episode", memory.id, sk, memory.content.slice(0, 500), memory.validAt ?? at, at);
+    } catch {}
   }
 
   private storeEmbedding(memoryIdValue: string, vector: Float64Array, at: string): void {
@@ -764,7 +778,7 @@ export class LumindClient {
 
     const hash = contentHash(outcome.content);
     const sk = scopeKey(scope);
-    const extracted = this.extractSignals(outcome.content);
+    const extracted = this.extractSignals(outcome.content, input.validAt ?? now);
     const metadata: Record<string, unknown> = { ...(input.metadata ?? {}) };
     if (!metadata.signals && (extracted.dates.length || extracted.numbers.length || extracted.entities.length)) {
       metadata.signals = extracted;
@@ -1341,13 +1355,36 @@ export class LumindClient {
       .slice(0, 4);
   }
 
-  private extractSignals(text: string): { dates: string[]; numbers: string[]; entities: string[]; timePhrases: string[]; durations: string[] } {
+  private normalizeRelativeDate(phrase: string, refIso?: string | null): string | null {
+    if (!refIso) return null;
+    const ref = new Date(refIso);
+    if (Number.isNaN(ref.getTime())) return null;
+    const p = phrase.toLowerCase().trim();
+    const day = 24*60*60*1000;
+    const set = (d: Date) => d.toISOString().slice(0,10);
+    if (p === "yesterday") return set(new Date(ref.getTime() - day));
+    if (p === "today") return set(ref);
+    if (p === "tomorrow") return set(new Date(ref.getTime() + day));
+    const m = p.match(/\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(day|days|week|weeks|month|months|year|years)\s+ago\b/);
+    if (m) {
+      const nMap: Record<string, number> = {one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10};
+      const n = nMap[m[1]] ?? Number(m[1]);
+      if (Number.isFinite(n)) {
+        const unit = m[2].startsWith("day") ? 1 : m[2].startsWith("week") ? 7 : m[2].startsWith("month") ? 30 : 365;
+        return set(new Date(ref.getTime() - n*unit*day));
+      }
+    }
+    return null;
+  }
+
+  private extractSignals(text: string, refIso?: string | null): { dates: string[]; numbers: string[]; entities: string[]; timePhrases: string[]; durations: string[]; normalizedDates: string[] } {
     const dates = [...new Set((text.match(/\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}[\/-]\d{1,2}(?:[\/-]\d{2,4})?|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2}(?:,\s*\d{4})?|\d{1,2}\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\s+\d{4})?)\b/gi) ?? []).map(s => s.trim()))].slice(0, 12);
     const numbers = [...new Set((text.match(/\b\d+(?:[.,]\d+)?\b/g) ?? []).filter(n => n.length <= 8))].slice(0, 16);
     const entities = [...new Set((text.match(/\b[A-Z][a-zA-Z0-9']+(?:\s+[A-Z][a-zA-Z0-9']+){0,3}\b/g) ?? []).map(s => s.trim()).filter(s => s.length >= 3 && !/^(I|The|A|An|And|But|Or|If|Then|When|My|We|You|It|This|That|On|In|At|For|To|Of|After|Before|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|April|May|June|July|August|September|October|November|December)\b/.test(s)))].slice(0, 12);
     const timePhrases = [...new Set((text.match(/\b(?:last\s+(?:week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|yesterday|today|tomorrow|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:day|days|week|weeks|month|months|year|years)\s+ago|this\s+(?:week|month|year))\b/gi) ?? []).map(s=>s.trim().toLowerCase()))].slice(0, 12);
     const durations = [...new Set((text.match(/\b\d+\s+(?:day|days|week|weeks|month|months|year|years)(?:\s+(?:and\s+)?\d+\s+(?:day|days|week|weeks|month|months|year|years))?\b/gi) ?? []).map(s=>s.trim().toLowerCase()))].slice(0, 12);
-    return { dates, numbers, entities, timePhrases, durations };
+    const normalizedDates = [...new Set(timePhrases.map(tp => this.normalizeRelativeDate(tp, refIso)).filter((v): v is string => Boolean(v)))].slice(0, 12);
+    return { dates, numbers, entities, timePhrases, durations, normalizedDates };
   }
 
   // Contradiction suppression is a read-time decision: both memories stay

@@ -153,7 +153,7 @@ export function packContext(input: PackInput): PackedContext {
   const wantsComparison = /\b(which .* first|which .* last|before|after|compared to|or|vs|versus)\b/.test(q);
   const lexical = (text: string, memory?: Memory) => {
     const metaSignals = (memory?.metadata as any)?.signals;
-    const signalText = metaSignals ? ` ${[...(metaSignals.entities ?? []), ...(metaSignals.dates ?? []), ...(metaSignals.numbers ?? []), ...(metaSignals.timePhrases ?? []), ...(metaSignals.durations ?? [])].join(" ")}` : "";
+    const signalText = metaSignals ? ` ${[...(metaSignals.entities ?? []), ...(metaSignals.dates ?? []), ...(metaSignals.numbers ?? []), ...(metaSignals.timePhrases ?? []), ...(metaSignals.durations ?? []), ...(metaSignals.normalizedDates ?? [])].join(" ")}` : "";
     const lower = (text + signalText).toLowerCase();
     let s = 0;
     for (const tok of qTokens) if (lower.includes(tok)) s += /\d/.test(tok) ? 2 : (tok.length > 5 ? 1.5 : 1);

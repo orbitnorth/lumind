@@ -158,7 +158,7 @@ CREATE INDEX IF NOT EXISTS idx_ledger_entity ON ledger_events(entity, entity_id)
 // non-empty file on disk, a `VACUUM INTO` backup copy is written next to it
 // (`<db>.pre-v<from>-schema-v<to>.bak`, numbered if one already exists).
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 export type SchemaMigration = {
   version: number;
@@ -233,6 +233,31 @@ export const MIGRATIONS: SchemaMigration[] = [
         CREATE INDEX IF NOT EXISTS idx_memory_facts_memory ON memory_facts(memory_id);
         CREATE INDEX IF NOT EXISTS idx_memory_facts_scope ON memory_facts(scope_key, kind);
         CREATE INDEX IF NOT EXISTS idx_memory_facts_subject ON memory_facts(subject);
+      `);
+    },
+  },
+  {
+    version: 4,
+    name: "graph-episodes-entities",
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS memory_entities (
+          id TEXT PRIMARY KEY,
+          scope_key TEXT NOT NULL,
+          name TEXT NOT NULL,
+          kind TEXT NOT NULL DEFAULT 'entity',
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_memory_entities_scope ON memory_entities(scope_key, name);
+        CREATE TABLE IF NOT EXISTS memory_episodes (
+          id TEXT PRIMARY KEY,
+          memory_id TEXT NOT NULL,
+          scope_key TEXT NOT NULL,
+          content TEXT NOT NULL,
+          occurred_at TEXT,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_memory_episodes_scope ON memory_episodes(scope_key, occurred_at);
       `);
     },
   },
