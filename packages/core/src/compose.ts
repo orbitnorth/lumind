@@ -22,6 +22,7 @@ export type AnswerStyle =
   | "strict"
   | "preference"
   | "compose"
+  | "inference"
   | "factual"
   | "counting"
   | "temporal";
@@ -90,6 +91,15 @@ export function detectAnswerStyle(query: string): ResolvedAnswerStyle {
   if (plan.wantsCount || plan.intent === "count") {
     return "counting";
   }
+  // Inferential / counterfactual / likelihood questions ("Would <person> ...?",
+  // "What traits might <person> say ...?", "... likely be ...?").
+  if (
+    /^(?:would|could|might)\s+(?!i\b|you\b)\S/i.test(q) ||
+    (/\b(?:what|how|where|which)\s+(?:[a-z']+\s+){0,3}(?:would|might)\b/i.test(q) && !/\b(?:would|might)\s+you\b/i.test(q)) ||
+    /\b(?:likely\s+(?:be|to|yes|no)|probably|considered\s+(?:a|an|part))\b/i.test(q)
+  ) {
+    return "inference";
+  }
   return "factual";
 }
 
@@ -115,6 +125,8 @@ export function answerStyleSystemPrompt(style: ResolvedAnswerStyle): string {
       return "Answer the question using the provided context. List each distinct matching item or amount with its [E#] tag, avoid double-counting repeated mentions of the same item, compute the exact count or sum step by step, and state the final total concisely.";
     case "temporal":
       return "Answer the question using the provided context and dates. Compare normalized dates chronologically (oldest to newest), compute exact day/week/month differences carefully, and state the final answer concisely. If the required dates are missing, say \"unknown\".";
+    case "inference":
+      return "Answer the question using the provided context. For counterfactual, hypothetical, or likelihood questions, give a brief, evidence-grounded conclusion (such as likely yes/no or the best-supported inference) citing the relevant facts or [E#] tags. Only say \"unknown\" if the context contains nothing relevant.";
     case "strict":
     case "factual":
     default:

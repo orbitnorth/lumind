@@ -180,6 +180,11 @@ test("answerStyle: detection, override, prompt formatting, and confidence guard 
   assert.equal(detectAnswerStyle("How many books did I finish this year?"), "counting");
   assert.equal(detectAnswerStyle("Which device did I set up first, the thermostat or router?"), "temporal");
   assert.equal(detectAnswerStyle("What is my Wi-Fi password?"), "factual");
+  assert.equal(detectAnswerStyle("Would Alice likely enjoy a quiet vegetarian cafe?"), "inference");
+  assert.equal(detectAnswerStyle("What personality traits might Bob say Alice has?"), "inference");
+  assert.equal(detectAnswerStyle("What would Alice's commute likely be?"), "inference");
+  assert.equal(detectAnswerStyle("What did you say about Alice's commute?"), "factual");
+  assert.ok(answerStyleSystemPrompt("inference").includes("evidence-grounded"));
   assert.equal(resolveAnswerStyle("What is my Wi-Fi password?", "preference"), "preference");
   assert.equal(resolveAnswerStyle("What is my Wi-Fi password?", "strict"), "strict");
   assert.equal(resolveAnswerStyle("How much did I spend?", "compose"), "compose");

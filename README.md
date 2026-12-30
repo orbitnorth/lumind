@@ -150,7 +150,7 @@ const packed = await lm.pack({
   query: "How should I invoice?",
   scope: { userId: "usr_42" },
   budgetTokens: 400,
-  answerStyle: "auto", // "auto" | "strict" | "preference" | "compose" (also "factual" | "counting" | "temporal")
+  answerStyle: "auto", // "auto" | "strict" | "preference" | "compose" | "inference" (also "factual" | "counting" | "temporal")
 });
 console.log(packed.context);
 console.log(packed.manifest.answerStyle, packed.manifest.answerStylePrompt);
