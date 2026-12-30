@@ -1468,6 +1468,47 @@ export class LumindClient {
       }
     }
 
+    // Multi-turn chat reply recall: for top-ranked chat turns or questions
+    // ending in "?", ensure their immediately following short turn (idx + 1)
+    // is present in the candidate pool even if the reply itself has low
+    // lexical overlap with the query (e.g. "Plans for summer?" -> "Adoption.").
+    if (active.length > 0 && candidates.length > 0) {
+      const chatIndex = new Map<string, Memory>();
+      for (const m of active) {
+        const role = m.metadata?.role;
+        if (role !== "user" && role !== "assistant" && role !== "tool") continue;
+        const parent = typeof m.metadata?.chunkParent === "string" ? m.metadata.chunkParent : null;
+        const idx = typeof m.metadata?.chunkIndex === "number" ? m.metadata.chunkIndex : null;
+        if (parent && idx !== null) chatIndex.set(`${parent}|${idx}`, m);
+      }
+      if (chatIndex.size > 0) {
+        const seenCand = new Set(candidates.map((c) => c.memory.id));
+        const topSnapshot = [...candidates]
+          .sort((a, b) => b.score - a.score || b.bm25 - a.bm25)
+          .slice(0, 16);
+        let addedReplies = 0;
+        for (const c of topSnapshot) {
+          if (addedReplies >= 8) break;
+          const m = c.memory;
+          const parent = typeof m.metadata?.chunkParent === "string" ? m.metadata.chunkParent : null;
+          const idx = typeof m.metadata?.chunkIndex === "number" ? m.metadata.chunkIndex : null;
+          if (!parent || idx === null) continue;
+          const isQuestion = m.content.trim().endsWith("?");
+          if (!isQuestion && addedReplies >= 6) continue;
+          const next = chatIndex.get(`${parent}|${idx + 1}`);
+          if (!next || seenCand.has(next.id) || next.content.length > 400) continue;
+          seenCand.add(next.id);
+          candidates.push({
+            memory: next,
+            score: round(Math.max(0.05, c.score * 0.85), 4),
+            bm25: 0,
+            vector: 0,
+            rank: candidates.length + 1,
+          });
+          addedReplies++;
+        }
+      }
+    }
     // Re-sort candidates and reassign sequential ranks after fusion.
     candidates.sort((a, b) => b.score - a.score || b.bm25 - a.bm25 || a.memory.id.localeCompare(b.memory.id));
     candidates.forEach((c, i) => { c.rank = i + 1; });

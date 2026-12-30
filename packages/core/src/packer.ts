@@ -643,6 +643,17 @@ export function packContext(input: PackInput): PackedContext {
 
   runCoveragePass();
 
+  const replyIndex = new Map<string, Memory>();
+  for (const m of pool.values()) {
+    if (!isChatTurn(m)) continue;
+    const p = typeof m.metadata?.chunkParent === "string" ? (m.metadata.chunkParent as string) : null;
+    const idx = typeof m.metadata?.chunkIndex === "number" ? (m.metadata.chunkIndex as number) : null;
+    if (p && idx !== null) replyIndex.set(`${p}|${idx}`, m);
+  }
+  let inlineRepliesAdded = 0;
+  let inlineReplyTokens = 0;
+  const maxInlineReplyTokens = Math.floor(budget * 0.12);
+
   for (const section of sections) {
     if (section.filter?.pinned) continue;
     const cap = Math.floor(budget * section.share);
@@ -653,7 +664,37 @@ export function packContext(input: PackInput): PackedContext {
       const reason = section.name === "recent"
         ? `recent: created ${memory.createdAt}`
         : `relevant: rank ${rankOf(memory.id)} score ${round(scoreOf(memory.id), 3)} (bm25 ${round(candidateById.get(memory.id)?.bm25 ?? 0, 2)}, vector ${round(candidateById.get(memory.id)?.vector ?? 0, 3)})`;
-      capLeft -= trySelect(memory, section.name, capLeft, reason);
+      const added = trySelect(memory, section.name, capLeft, reason);
+      capLeft -= added;
+      // Pair top-ranked chat turns or explicit question turns with their short
+      // immediate reply (idx + 1) within a strict token cap so low-score tail
+      // noise cannot starve Q->A answers and replies never crowd out other sessions.
+      if (
+        added > 0 &&
+        section.name !== "recent" &&
+        capLeft > 0 &&
+        inlineRepliesAdded < 6 &&
+        inlineReplyTokens < maxInlineReplyTokens &&
+        isChatTurn(memory) &&
+        (rankOf(memory.id) <= 6 || memory.content.trim().endsWith("?"))
+      ) {
+        const p = typeof memory.metadata?.chunkParent === "string" ? (memory.metadata.chunkParent as string) : null;
+        const idx = typeof memory.metadata?.chunkIndex === "number" ? (memory.metadata.chunkIndex as number) : null;
+        const reply = p && idx !== null ? replyIndex.get(`${p}|${idx + 1}`) : undefined;
+        if (reply && !seen.has(reply.id) && estTokensOf(reply) <= 100) {
+          const rAdded = trySelect(
+            reply,
+            section.name,
+            Math.min(capLeft, maxInlineReplyTokens - inlineReplyTokens),
+            `reply: follows ${memory.id} (chunk ${idx! + 1})`,
+          );
+          if (rAdded > 0) {
+            capLeft -= rAdded;
+            inlineReplyTokens += rAdded;
+            inlineRepliesAdded += 1;
+          }
+        }
+      }
     }
   }
 
