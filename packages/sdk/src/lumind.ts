@@ -1247,25 +1247,51 @@ export class LumindClient {
       })
       .filter((c): c is NonNullable<typeof c> => c !== null);
 
-    // P4 retrieval fusion: boost candidates with entity/fact matches.
+    // P4 retrieval fusion: boost candidates with entity/fact matches and add fact-route candidates.
     try {
       const qTokens = request.query.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 2);
-      if (qTokens.length > 0 && candidates.length > 0) {
-        const ids = candidates.map(c => c.memory.id);
-        const ph = ids.map(() => "?").join(",");
-        const factRows = this.db.prepare(`SELECT memory_id, value_text, kind FROM memory_facts WHERE memory_id IN (${ph}) AND invalid_at IS NULL`).all(...ids) as any[];
-        const byIdFacts = new Map<string, string[]>();
-        for (const r of factRows) {
-          const arr = byIdFacts.get(r.memory_id) ?? []; arr.push(String(r.value_text||"").toLowerCase()); byIdFacts.set(r.memory_id, arr);
+      if (qTokens.length > 0) {
+        // boost existing candidates
+        if (candidates.length > 0) {
+          const ids = candidates.map(c => c.memory.id);
+          const ph = ids.map(() => "?").join(",");
+          const factRows = this.db.prepare(`SELECT memory_id, value_text, kind FROM memory_facts WHERE memory_id IN (${ph}) AND invalid_at IS NULL`).all(...ids) as any[];
+          const byIdFacts = new Map<string, string[]>();
+          for (const r of factRows) {
+            const arr = byIdFacts.get(r.memory_id) ?? []; arr.push(String(r.value_text||"").toLowerCase()); byIdFacts.set(r.memory_id, arr);
+          }
+          for (const c of candidates) {
+            const vals = byIdFacts.get(c.memory.id);
+            if (!vals || vals.length===0) continue;
+            let hits = 0;
+            for (const qt of qTokens) if (vals.some(v => v.includes(qt))) hits++;
+            if (hits > 0) c.score = round(c.score + Math.min(0.06, hits * 0.01), 4);
+          }
         }
-        for (const c of candidates) {
-          const vals = byIdFacts.get(c.memory.id);
-          if (!vals || vals.length===0) continue;
-          let hits = 0;
-          for (const qt of qTokens) if (vals.some(v => v.includes(qt))) hits++;
-          if (hits > 0) c.score = round(c.score + Math.min(0.06, hits * 0.01), 4);
+        // fact-route: find additional memories via fact matches in scope
+        const { clauses, params } = this.scopeWhere(scope);
+        const scopeSql = clauses.length ? clauses.join(" AND ") : "1=1";
+        const factConds = qTokens.slice(0,6).map(()=>"(LOWER(value_text) LIKE ?)").join(" OR ");
+        if (factConds) {
+          const likeParams = qTokens.slice(0,6).map(t=>`%${t}%`);
+          const rows = this.db.prepare(
+            `SELECT DISTINCT f.memory_id as id FROM memory_facts f JOIN memories m ON m.id=f.memory_id
+             WHERE f.invalid_at IS NULL AND (${factConds}) AND m.status='active' AND (${scopeSql.replace(/scope_/g,'m.scope_')}) LIMIT 20`
+          ).all(...likeParams, ...params) as any[];
+          const seenIds = new Set(candidates.map(c=>c.memory.id));
+          for (const row of rows) {
+            const id = String(row.id);
+            if (seenIds.has(id)) continue;
+            const mem = this.getMemory(id);
+            if (!mem || mem.status !== "active" || !scopeMatches(mem.scope, scope)) continue;
+            if (!byMemory.has(mem.id)) {
+              const [vector] = await this.embedTexts([mem.content]);
+              byMemory.set(mem.id, vector as Float64Array);
+            }
+            candidates.push({ memory: mem, score: 0.35, bm25: 0, vector: 0, rank: candidates.length + 1 });
+            seenIds.add(id);
+          }
         }
-        // keep original order mostly stable; only nudge within ties
       }
     } catch { /* best-effort */ }
 
