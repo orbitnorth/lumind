@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/lumind"><img alt="npm" src="https://img.shields.io/npm/v/lumind?color=7c6cf0" /></a>
-  <a href="#tests"><img alt="tests" src="https://img.shields.io/badge/tests-69%20passing-brightgreen" /></a>
+  <a href="#tests"><img alt="tests" src="https://img.shields.io/badge/tests-111%20passing-brightgreen" /></a>
   <a href="#license-and-open-core"><img alt="license" src="https://img.shields.io/badge/license-Apache--2.0-blue" /></a>
   <a href="#quickstart"><img alt="node" src="https://img.shields.io/badge/node-%3E%3D24-informational" /></a>
   <a href="#mcp-server"><img alt="MCP" src="https://img.shields.io/badge/MCP-stdio-7c6cf0" /></a>
@@ -34,7 +34,7 @@ top of it; nothing destructive happens without an explicit call.
 ```bash
 pnpm install          # once: tokenizer + embedding deps
 pnpm model:fetch      # optional: cache the local MiniLM embedder (~24 MB)
-pnpm test             # 70 tests (69 pass, 1 skipped without a test DB)
+pnpm test             # full suite (111 pass, 1 skipped without a test DB)
 pnpm inspector        # memory inspector at http://localhost:3001
 pnpm example:support  # a support agent end to end
 ```
@@ -110,6 +110,13 @@ simulated from a disclosed model and E6 is an explicit cost model. Raw numbers a
 - npm: https://www.npmjs.com/package/lumind
 - Inspector: `pnpm inspector` -> http://localhost:3001
 - MCP server: [packages/mcp](packages/mcp)
+
+## Advanced retrieval (opt-in)
+
+- **Query decomposition (default on, deterministic):** `pack()` can split compound/list/comparison questions into bounded sub-queries and fuse their ranked hits (RRF) before packing. Disable per call with `decompose: "off"`, or inject a custom `queryDecomposer`.
+- **Pluggable local embedders:** set `embedding: "local"` + `embeddingModel` (or `LUMIND_EMBEDDING_MODEL`) to use cached local ONNX models such as `Xenova/bge-small-en-v1.5` / `Xenova/bge-base-en-v1.5`. Query-prefix models apply the prefix only to search queries. Fetch models ahead of time with `pnpm model:fetch -- --model <id>`.
+- **Optional reranker:** configure `reranker: "local"` (cached ONNX cross-encoder) or pass a custom reranker callback. Reranking is off by default and fail-closed.
+- **Optional fact distillation (write-time):** pass `memoryDistiller` to `createLumind()` to store validated atomic child facts linked to the raw source turn (`derived_from` + `distilled_from` edge). Raw turns remain in the ledger; distillation is opt-in and fail-open.
 
 ## How it works
 
