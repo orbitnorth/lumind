@@ -862,7 +862,9 @@ export function packContext(input: PackInput): PackedContext {
       resolvedDates: (s.memory.metadata as { signals?: { resolvedRefs?: ResolvedDateRef[] } } | undefined)?.signals?.resolvedRefs,
     }));
     const comp = composeEvidence(input.query, compBlocks);
-    if (comp.summaryLines.length > 0) {
+    // Confidence guard: only emit Computed Signals when confidence is high;
+    // otherwise fall back cleanly to raw evidence + LLM.
+    if (comp.confidence === "high" && comp.summaryLines.length > 0) {
       out.push("", "## Computed Signals (verify against [E#] blocks below)", ...comp.summaryLines);
     }
     out.push("");
@@ -954,7 +956,7 @@ export function packContext(input: PackInput): PackedContext {
   }));
   const finalComposed: ComposedEvidence = input.includeKeyFacts
     ? composeEvidence(input.query, finalBlocks)
-    : { kind: "none", summaryLines: [], sources: [] };
+    : { kind: "none", confidence: "low", summaryLines: [], sources: [] };
   const resolvedStyle = resolveAnswerStyle(input.query, input.answerStyle);
 
   const manifest: Manifest = {
