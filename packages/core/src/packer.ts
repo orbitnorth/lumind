@@ -33,7 +33,14 @@ import type {
 import { round } from "./text.ts";
 import { defaultTokenizer, type Tokenizer } from "./tokenizer.ts";
 import { HASH_EMBEDDING_DIMS, HASH_EMBEDDING_MODEL_ID, hashEmbed } from "./embeddings.ts";
-import { computeCost } from "./manifest.ts";
+import {
+  answerStyleSystemPrompt,
+  composeEvidence,
+  resolveAnswerStyle,
+  type AnswerStyle,
+  type ComposableBlock,
+  type ComposedEvidence,
+} from "./compose.ts";
 import {
   aspectMatchScore,
   extractKeySentences,
@@ -44,6 +51,8 @@ import {
   type QueryAspect,
   type ResolvedDateRef,
 } from "./evidence.ts";
+
+import { computeCost } from "./manifest.ts";
 
 export type PackCandidate = {
   memory: Memory;
@@ -79,6 +88,8 @@ export type PackInput = {
   chronological?: boolean;
   /** Emit a compact deterministic Key Facts digest above raw evidence blocks (only when budget >= 400 and not forced by placement test). */
   includeKeyFacts?: boolean;
+  /** Optional downstream answer style ("auto" infers from query). */
+  answerStyle?: AnswerStyle;
 };
 
 type Selected = {
@@ -179,8 +190,10 @@ function dot(a: Float64Array, b: Float64Array): number {
   return d;
 }
 
-// Conservative upper bound for rewriting `[section]` -> `[E999|section]` + `\n`.
-const RENDER_OVERHEAD_RESERVE = 6;
+// Upper bound for rewriting `[section]` -> `[E99|section]` + `\n`.
+// Post-placement recount trims strictly if needed, so keeping this tight avoids
+// wasting ~100 real tokens per pack across 20+ items.
+const RENDER_OVERHEAD_RESERVE = 2;
 
 export function packContext(input: PackInput): PackedContext {
   const budget = Math.max(1, Math.floor(input.budgetTokens));
@@ -835,11 +848,25 @@ export function packContext(input: PackInput): PackedContext {
     }
     if (chosen.length < 2) return [];
     chosen.sort((a, b) => a.ts - b.ts || a.refIdx - b.refIdx);
-    return [
+    const out: string[] = [
       "## Key Facts (chronological, oldest to newest — later dates supersede earlier ones)",
       ...chosen.map((c) => `- [${c.dateStr} | ${c.refTag}] ${c.sent}`),
-      "",
     ];
+    // Append deterministic computed candidates (currency/duration sums, date diffs)
+    // citing exact `[E#]` blocks so downstream LLMs avoid arithmetic slips.
+    const compBlocks: ComposableBlock[] = items.map((s, idx) => ({
+      refTag: `E${idx + 1}`,
+      text: s.memory.content,
+      date: sessionDateOf(s.memory),
+      role: typeof s.memory.metadata?.role === "string" ? s.memory.metadata.role : null,
+      resolvedDates: (s.memory.metadata as { signals?: { resolvedRefs?: ResolvedDateRef[] } } | undefined)?.signals?.resolvedRefs,
+    }));
+    const comp = composeEvidence(input.query, compBlocks);
+    if (comp.summaryLines.length > 0) {
+      out.push("", "## Computed Signals (verify against [E#] blocks below)", ...comp.summaryLines);
+    }
+    out.push("");
+    return out;
   };
 
   const render = (items: Selected[]): string => {
@@ -918,6 +945,18 @@ export function packContext(input: PackInput): PackedContext {
   }));
   if (fillUsed > 0) manifestSections.push({ name: "fill", budget: Math.max(0, budget - fillStart), used: fillUsed });
 
+  const finalBlocks: ComposableBlock[] = arranged.map((s, idx) => ({
+    refTag: `E${idx + 1}`,
+    text: s.memory.content,
+    date: sessionDateOf(s.memory),
+    role: typeof s.memory.metadata?.role === "string" ? s.memory.metadata.role : null,
+    resolvedDates: (s.memory.metadata as { signals?: { resolvedRefs?: ResolvedDateRef[] } } | undefined)?.signals?.resolvedRefs,
+  }));
+  const finalComposed: ComposedEvidence = input.includeKeyFacts
+    ? composeEvidence(input.query, finalBlocks)
+    : { kind: "none", summaryLines: [], sources: [] };
+  const resolvedStyle = resolveAnswerStyle(input.query, input.answerStyle);
+
   const manifest: Manifest = {
     manifestVersion: 1,
     requestId: input.requestId,
@@ -933,6 +972,9 @@ export function packContext(input: PackInput): PackedContext {
     cache,
     cost,
     adapter: input.adapter,
+    answerStyle: resolvedStyle,
+    answerStylePrompt: answerStyleSystemPrompt(resolvedStyle),
+    ...(finalComposed.kind !== "none" ? { composed: finalComposed } : {}),
   };
 
   return { context, tokens, costUsd: cost.totalUsd, items, manifest };

@@ -163,6 +163,8 @@ export type SectionQuota = {
   filter?: SectionFilter;
 };
 
+import type { AnswerStyle, ComposedEvidence, ResolvedAnswerStyle } from "./compose.ts";
+
 export type Placement = "relevance" | "start" | "end" | "sandwich";
 
 export type CostModel = {
@@ -183,6 +185,8 @@ export type PackRequest = {
   k?: number;
   cost?: Partial<CostModel>;
   outputTokens?: number;
+  /** Downstream answer style hint ("auto" detects factual/preference/counting/temporal). */
+  answerStyle?: AnswerStyle;
 };
 
 export type PackedItem = {
@@ -236,6 +240,12 @@ export type Manifest = {
     note: string;
   };
   adapter: { enabled: boolean; hits: number };
+  /** Resolved answer style for consumers (optional, backward-compatible). */
+  answerStyle?: ResolvedAnswerStyle;
+  /** Recommended system prompt instruction matching answerStyle (optional). */
+  answerStylePrompt?: string;
+  /** Deterministic computed signals (currency sum, duration sum, or date diff) when detected. */
+  composed?: ComposedEvidence;
 };
 
 export type PackedContext = {
