@@ -409,6 +409,7 @@ export function extractKeySentences(
   text: string,
   plan: QueryPlan,
   maxSentences = 2,
+  allowSemanticFallback = false,
 ): string[] {
   const terms = [...new Set([...plan.coreTerms, ...plan.aspects.flatMap((a) => a.terms)])];
   if (terms.length === 0) return [];
@@ -444,6 +445,27 @@ export function extractKeySentences(
     if (score >= 1.5) {
       scored.push({ sent, score, idx: i, hasValue });
     }
+  }
+  if (scored.length === 0 && allowSemanticFallback) {
+    // Concise high-similarity user memory matched via dense vectors (synonyms
+    // like "Sony"<->"photography", "cherry tomatoes"<->"homegrown", "power bank"<->"battery").
+    const prefScored: { sent: string; score: number; idx: number }[] = [];
+    for (let i = 0; i < rawSentences.length; i++) {
+      const sent = rawSentences[i] as string;
+      if (BOILERPLATE_SENT_RE.test(sent)) continue;
+      if (/\?$/.test(sent) && /^(?:can you|could you|do you|what(?:'s| is| are)|any (?:tips|ideas|suggestions))\b/i.test(sent)) continue;
+      const prefCue = /\b(?:prefer|like|love|enjoy|favorite|hate|avoid|don't like|always|usually|currently|recently|using|bought|got|installed|visited|harvested|working on|trying|experimenting|planning|dr\.|mr\.|ms\.)\b/i.test(sent) ? 1.5 : 0;
+      const fp = /\b(?:i|i'm|i've|my|we)\b/i.test(sent) ? 1 : 0;
+      const val = FACT_VALUE_RE.test(sent) ? 0.8 : 0;
+      if (prefCue + fp + val >= 1.5) {
+        prefScored.push({ sent, score: prefCue + fp + val, idx: i });
+      }
+    }
+    if (prefScored.length > 0) {
+      prefScored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+      return prefScored.slice(0, 1).map((p) => p.sent);
+    }
+    return [rawSentences[0] as string];
   }
   if (scored.length === 0) return [];
   scored.sort((a, b) => b.score - a.score || a.idx - b.idx);

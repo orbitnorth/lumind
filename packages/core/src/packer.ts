@@ -197,6 +197,10 @@ export function packContext(input: PackInput): PackedContext {
   const plan = planQuery(input.query);
   const aspects = plan.aspects;
   const includeResolvedDates = plan.wantsTime || plan.wantsComparison;
+  const asksAboutAssistant = /\b(?:you (?:suggest|recommend|advise|mention|say|said|tell|told|give|gave|list|listed)|recommended|suggested)\b/i.test(input.query);
+  const isFirstPersonQuery =
+    !asksAboutAssistant &&
+    /\b(?:i|i'm|i've|i'd|i'll|my|me)\b/i.test(input.query);
 
   const vectorFor = (memory: Memory): Float64Array =>
     input.vectors?.get(memory.id) ?? hashEmbed(memory.content, HASH_EMBEDDING_DIMS);
@@ -262,6 +266,12 @@ export function packContext(input: PackInput): PackedContext {
       const hasDate = DATE_HINT_RE.test(lower) || sessionDateOf(c.memory) !== null;
       if (hasDur) bonus += 0.05;
       if (hasDate) bonus += 0.03;
+    }
+
+    // Rescue strong dense-vector matches (e.g. synonym/category overlap) that got
+    // bm25 = 0 in RRF fusion ("cocktails" vs "cocktail", "power bank" vs "battery").
+    if (c.bm25 <= 0 && c.vector >= 0.35) {
+      bonus += Math.min(0.14, (c.vector - 0.3) * 0.6);
     }
 
     termBonusById.set(c.memory.id, bonus);
@@ -333,14 +343,23 @@ export function packContext(input: PackInput): PackedContext {
       // Mild knapsack density preference: only rewards concise items that already
       // have meaningful relevance, so short irrelevant noise never gets promoted.
       const densityBonus = rel > 0.25 ? 0.12 * (1 - Math.min(1, (estTokensList[i] as number) / 420)) : 0;
+      // First-person episodic queries about the user ("How many X have I...",
+      // "What did I buy...") prioritize the user's own turns over verbose
+      // assistant filler essays when chat role metadata is present.
+      const roleBonus =
+        isFirstPersonQuery && c.memory.metadata?.role === "user"
+          ? 0.22
+          : 0;
       // Diminishing returns per session/passage so multi-session evidence spans
       // all relevant sessions instead of exhausting the budget inside session 0.
       const sk = sessionKeys[i];
+      const spStep = plan.wantsCount ? 0.08 : 0.06;
+      const spCap = plan.wantsCount ? 0.24 : 0.18;
       const sessionPenalty =
         hasMultipleSessions && sk !== null
-          ? Math.min(0.18, (pickedPerSession.get(sk) ?? 0) * 0.06)
+          ? Math.min(spCap, (pickedPerSession.get(sk) ?? 0) * spStep)
           : 0;
-      const val = rel + densityBonus - 0.18 * maxSim - sessionPenalty + covBonus;
+      const val = rel + densityBonus + roleBonus - 0.18 * maxSim - sessionPenalty + covBonus;
       if (val > bestVal) {
         bestVal = val;
         bestIdx = i;
@@ -728,51 +747,84 @@ export function packContext(input: PackInput): PackedContext {
 
   const buildKeyFactsLines = (items: Selected[]): string[] => {
     if (!input.includeKeyFacts || budget < 400 || items.length < 2) return [];
-    const maxDigestTokens = Math.min(600, Math.max(180, Math.floor(budget * 0.22)));
-    const maxLines = 14;
-    const candidates: { ts: number; refIdx: number; refTag: string; dateStr: string; sent: string; score: number; role: string }[] = [];
+    // Keep digest compact so it never crowds out raw evidence blocks inside the budget.
+    const maxDigestTokens = plan.wantsCount
+      ? Math.min(560, Math.max(200, Math.floor(budget * 0.16)))
+      : Math.min(520, Math.max(180, Math.floor(budget * 0.16)));
+    const maxLines = plan.wantsCount ? 18 : 14;
+    type DigestCand = { ts: number; refIdx: number; refTag: string; memId: string; dateStr: string; sent: string; score: number; role: string; hasValue: boolean; orderInMem: number };
+    const candidates: DigestCand[] = [];
     const seenSent = new Set<string>();
     const asksAssistant = /\b(?:you (?:suggest|recommend|advise|mention|say|said|tell|told|give|gave|list|listed)|recommended|suggested)\b/i.test(input.query);
+    const concreteValRe = /(?:\$\s?\d[\d,.]*|\b\d{1,2}:\d{2}\b|\b\d+(?:\.\d+)?\s*(?:days?|weeks?|months?|years?|hours?|minutes?|%|km|miles?|dollars?|lbs?|kg|oz)\b|\bDr\.\s+[A-Z][a-z]+\b)/;
+
     items.forEach((s, i) => {
       if (s.section === "pinned") return;
+      const cand = candidateById.get(s.memory.id);
+      const role = typeof s.memory.metadata?.role === "string" ? s.memory.metadata.role : "";
       const isStrong =
         s.protectedCoverage ||
         (termBonusById.get(s.memory.id) ?? 0) > 0 ||
-        s.rank <= 20;
+        s.rank <= 24;
       if (!isStrong) return;
-      const sents = extractKeySentences(s.memory.content, plan, 2);
+      const allowSemantic =
+        !asksAssistant &&
+        role === "user" &&
+        s.memory.content.length <= 420 &&
+        (s.rank <= 14 || (cand?.vector ?? 0) >= 0.25);
+      const sents = extractKeySentences(s.memory.content, plan, 2, allowSemantic);
       if (sents.length === 0) return;
       const dateStr = sessionDateOf(s.memory) ?? "undated";
       const ts = sortTimestampOf(s.memory);
       const resolved = includeResolvedDates ? resolvedNoteOf(s.memory) : "";
-      const role = typeof s.memory.metadata?.role === "string" ? s.memory.metadata.role : "";
-      const roleBonus = !asksAssistant && role === "user" ? 0.65 : 0;
-      for (const sent of sents) {
+      const roleBonus = !asksAssistant && role === "user" ? 0.7 : 0;
+      sents.forEach((sent, orderInMem) => {
         const key = sent.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-        if (key.length < 8 || seenSent.has(key)) continue;
+        if (key.length < 8 || seenSent.has(key)) return;
         seenSent.add(key);
         const includeRes = resolved && /\b(?:ago|yesterday|today|tomorrow|last\s+(?:week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b/i.test(sent) ? resolved : "";
+        const hasValue = concreteValRe.test(sent);
+        const valueBonus = hasValue ? 0.4 : 0;
         candidates.push({
           ts,
           refIdx: i + 1,
           refTag: `E${i + 1}`,
+          memId: s.memory.id,
           dateStr,
           sent: sent + includeRes,
-          score: s.score + (termBonusById.get(s.memory.id) ?? 0) + roleBonus,
+          score: s.score + (termBonusById.get(s.memory.id) ?? 0) + roleBonus + valueBonus,
           role,
+          hasValue,
+          orderInMem,
         });
-      }
+      });
     });
     if (candidates.length < 2) return [];
     // For non-assistant queries in chat stores, prefer concise user statements
     // in the digest while keeping all assistant blocks below for full support.
     const userFacts = !asksAssistant ? candidates.filter((c) => c.role === "user") : [];
     const poolFacts = userFacts.length >= 2 ? userFacts : candidates;
-    // Pick top-scoring lines first, then emit them in strict chronological order (oldest -> newest).
-    poolFacts.sort((a, b) => b.score - a.score || a.ts - b.ts || a.refIdx - b.refIdx);
-    const chosen: typeof candidates = [];
-    let digestTok = 16;
+    // Pick best sentence per unique memory FIRST (round-robin breadth across
+    // sessions/items), then allow second sentences if digest budget remains.
+    poolFacts.sort((a, b) => a.orderInMem - b.orderInMem || b.score - a.score || a.ts - b.ts || a.refIdx - b.refIdx);
+    const firstPass = new Set<string>();
+    const prioritized: DigestCand[] = [];
+    const remainder: DigestCand[] = [];
     for (const c of poolFacts) {
+      if (!firstPass.has(c.memId)) {
+        firstPass.add(c.memId);
+        prioritized.push(c);
+      } else {
+        remainder.push(c);
+      }
+    }
+    prioritized.sort((a, b) => b.score - a.score || a.ts - b.ts || a.refIdx - b.refIdx);
+    remainder.sort((a, b) => b.score - a.score || a.ts - b.ts || a.refIdx - b.refIdx);
+    const orderedCandidates = [...prioritized, ...remainder];
+
+    const chosen: DigestCand[] = [];
+    let digestTok = 16;
+    for (const c of orderedCandidates) {
       if (chosen.length >= maxLines) break;
       const line = `- [${c.dateStr} | ${c.refTag}] ${c.sent}`;
       const t = tokenizer.count(line) + 1;
@@ -822,11 +874,13 @@ export function packContext(input: PackInput): PackedContext {
   while (tokens > budget && arranged.length > 0) {
     let worst = -1;
     let worstVal = Infinity;
+    // Keep `user` turns from being starved during exact-budget trim on first-person queries.
     for (let i = 0; i < arranged.length; i++) {
       const a = arranged[i] as Selected;
       const protBonus = a.protectedCoverage ? 10 : a.section === "pinned" ? 5 : 0;
       const evidenceBonus = plan.wantsTime && DURATION_RE.test(a.memory.content) ? 0.1 : 0;
-      const av = a.score + (termBonusById.get(a.memory.id) ?? 0) + evidenceBonus + protBonus;
+      const trimRoleBonus = isFirstPersonQuery && a.memory.metadata?.role === "user" ? 0.25 : 0;
+      const av = a.score + (termBonusById.get(a.memory.id) ?? 0) + evidenceBonus + trimRoleBonus + protBonus;
       if (av < worstVal || (av === worstVal && a.rank > (arranged[worst]?.rank ?? -1))) {
         worstVal = av;
         worst = i;

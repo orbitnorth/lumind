@@ -98,10 +98,24 @@ export function cosine(a: Float64Array, b: Float64Array): number {
   return d;
 }
 
+// Lightweight English inflection stemmer used inside BM25 so plurals and
+// common verb endings ("cocktails"<->"cocktail", "tanks"<->"tank",
+// "visited"<->"visit", "berries"<->"berry") match without pulling in a
+// heavyweight NLP dependency.
+function bm25Stem(word: string): string {
+  if (word.length <= 3) return word;
+  if (word.endsWith("ies") && word.length >= 5) return `${word.slice(0, -3)}y`;
+  if (word.endsWith("es") && word.length >= 5 && /(?:s|x|z|ch|sh)es$/.test(word)) return word.slice(0, -2);
+  if (word.endsWith("s") && !word.endsWith("ss") && word.length >= 4) return word.slice(0, -1);
+  if (word.endsWith("ing") && word.length >= 6) return word.slice(0, -3);
+  if (word.endsWith("ed") && word.length >= 5) return word.slice(0, -2);
+  return word;
+}
+
 // Standard BM25 over a fixed document set.
-// Uses stopword-filtered content words when the query contains any (falling
-// back to all tokens otherwise) and precomputes per-doc term-frequency maps
-// for O(docs + queryTerms * matchingDocs) performance.
+// Uses stopword-filtered, lightly stemmed content words when the query contains
+// any (falling back to all tokens otherwise) and precomputes per-doc
+// term-frequency maps for O(docs + queryTerms * matchingDocs) performance.
 export function bm25Scores(
   query: string,
   docs: readonly string[],
@@ -109,7 +123,7 @@ export function bm25Scores(
   b = 0.75,
 ): number[] {
   const qContent = contentWords(query);
-  const qTerms = [...new Set(qContent.length > 0 ? qContent : tokenize(query))];
+  const qTerms = [...new Set((qContent.length > 0 ? qContent : tokenize(query)).map(bm25Stem))];
   const N = docs.length;
   if (N === 0 || qTerms.length === 0) return new Array(N).fill(0);
 
@@ -122,7 +136,7 @@ export function bm25Scores(
     totalLen += tokens.length;
     const tf = new Map<string, number>();
     for (let j = 0; j < tokens.length; j++) {
-      const t = tokens[j] as string;
+      const t = bm25Stem(tokens[j] as string);
       tf.set(t, (tf.get(t) ?? 0) + 1);
     }
     docTfs[i] = tf;

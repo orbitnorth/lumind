@@ -45,3 +45,43 @@ test("packer: Key Facts digest distills chronological query-matched sentences ab
   assert.ok(packed.tokens <= 600, "strictly respects budget");
   lm.close();
 });
+
+test("packer: BM25 inflection matching and round-robin Key Facts for multi-session counts", async () => {
+  const lm = createLumind({ dbPath: ":memory:", clock: () => "2023-06-01T00:00:00.000Z" });
+  const scope = { userId: "u1" };
+  await lm.remember({
+    content: "I had a great experience at the shop where I bought my helmet for $120.",
+    scope,
+    metadata: { passage: 1, chunkParent: "p1", chunkIndex: 0, totalChunks: 2, sessionDate: "2023/05/05 (Fri) 09:00", role: "user" },
+  });
+  await lm.remember({
+    content: "I recently got bike lights installed for $40 on my road bike.",
+    scope,
+    metadata: { passage: 2, chunkParent: "p2", chunkIndex: 0, totalChunks: 2, sessionDate: "2023/05/06 (Sat) 09:00", role: "user" },
+  });
+  await lm.remember({
+    content: "My bike tune-up needed a $25 chain replacement.",
+    scope,
+    metadata: { passage: 3, chunkParent: "p3", chunkIndex: 0, totalChunks: 2, sessionDate: "2023/05/07 (Sun) 09:00", role: "user" },
+  });
+  // Verify plural/singular inflection matching in recall() ("cocktails" <-> "cocktail")
+  await lm.remember({
+    content: "I mixed refreshing summer cocktails with fresh lime juice.",
+    scope,
+    metadata: { passage: 4, sessionDate: "2023/05/08 (Mon) 09:00", role: "user" },
+  });
+
+  const hits = await lm.recall({ query: "cocktail recipe", scope, k: 5 });
+  assert.ok((hits[0]?.paths.bm25 ?? 0) > 0, "BM25 matches inflected 'cocktails' for 'cocktail'");
+
+  const packed = await lm.pack({
+    query: "How much total money have I spent on bike expenses?",
+    scope,
+    budgetTokens: 800,
+  });
+  const digest = packed.context.split("## Primary Evidence")[0] ?? "";
+  assert.ok(digest.includes("$40"), "bike lights $40 in digest");
+  assert.ok(digest.includes("$25"), "chain replacement $25 in digest");
+  assert.ok(packed.tokens <= 800, "strictly respects budget");
+  lm.close();
+});
