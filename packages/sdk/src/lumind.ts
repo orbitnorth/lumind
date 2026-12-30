@@ -35,6 +35,8 @@ import {
   sanitizeSubQueries,
   resolveReranker,
   blendRerankScores,
+  parseDistilledFacts,
+  parseReferenceDate,
   qualityScore,
   redactPii,
   requestId,
@@ -53,7 +55,7 @@ import {
   reviewId,
   toVector,
 } from "../../core/src/index.ts";
-import type { QueryDecomposer, QueryDecomposerLimits, Reranker, RerankerChoice } from "../../core/src/index.ts";
+import type { QueryDecomposer, QueryDecomposerLimits, Reranker, RerankerChoice, MemoryDistiller, DistillLimits } from "../../core/src/index.ts";
 import type {
   Adapter,
   AdapterHit,
@@ -134,6 +136,9 @@ export type CreateLumindOptions = {
   /** Optional second-stage reranker (Phase 2). Off by default. */
   reranker?: RerankerChoice;
   rerankerOptions?: { topK?: number; alpha?: number; modelId?: string; cacheDir?: string };
+  /** Optional injected LLM distiller (Phase 3). Off by default. */
+  memoryDistiller?: MemoryDistiller;
+  distillLimits?: DistillLimits;
   /**
    * Local bounds. `peerCandidates` caps how many same-scope active memories
    * the write path compares for dedupe/contradiction (default 200); reaching
@@ -354,6 +359,8 @@ export class LumindClient {
   private reranker: Reranker | null;
   private rerankTopK: number;
   private rerankAlpha: number;
+  private memoryDistiller: MemoryDistiller | undefined;
+  private distillLimits: Required<DistillLimits>;
 
   constructor(options: CreateLumindOptions) {
     if (!options || typeof options.dbPath !== "string" || options.dbPath.length === 0) {
@@ -406,6 +413,17 @@ export class LumindClient {
     );
     this.rerankTopK = Math.max(1, Math.min(200, options.rerankerOptions?.topK ?? 40));
     this.rerankAlpha = Math.max(0, Math.min(1, options.rerankerOptions?.alpha ?? 0.6));
+    if (options.memoryDistiller !== undefined && typeof options.memoryDistiller !== "function") {
+      throw new LumindError("invalid_request", "createLumind: memoryDistiller must be a function");
+    }
+    this.memoryDistiller = options.memoryDistiller;
+    const dl = options.distillLimits ?? {};
+    this.distillLimits = {
+      maxPerWrite: dl.maxPerWrite ?? 1,
+      maxPerDay: dl.maxPerDay ?? 500,
+      maxFactsPerMemory: dl.maxFactsPerMemory ?? 6,
+      minConfidence: dl.minConfidence ?? 0.55,
+    };
     const peerCandidates = options.limits?.peerCandidates ?? 200;
     if (!Number.isInteger(peerCandidates) || peerCandidates < 1) {
       throw new LumindError("invalid_request", "createLumind: limits.peerCandidates must be a positive integer");
@@ -564,6 +582,17 @@ export class LumindClient {
   // Successful judge calls today, counted from the ledger so the per-day cap
   // survives restarts. Skipped/failed consultations are recorded under their
   // own events and do not count.
+  private countDistillCallsToday(at: string): number {
+    const day = at.slice(0, 10);
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM ledger_events
+         WHERE event = 'memory.distilled' AND substr(at, 1, 10) = ?`,
+      )
+      .get(day) as { n: number } | undefined;
+    return Number(row?.n ?? 0);
+  }
+
   private countJudgeCallsToday(at: string): number {
     return countBy(
       this.db,
@@ -831,6 +860,117 @@ export class LumindClient {
 
   // ------------------------------------------------------------------ write
 
+
+  private async persistDistilledChildren(parent: Memory, rawFacts: unknown, now: string): Promise<Memory[]> {
+    const facts = parseDistilledFacts(rawFacts, {
+      maxFacts: this.distillLimits.maxFactsPerMemory,
+      minConfidence: this.distillLimits.minConfidence,
+    });
+    if (facts.length === 0) return [];
+
+    const kept = facts.filter((f) => {
+      const h = contentHash(f.content);
+      const row = this.db.prepare(
+        "SELECT id FROM memories WHERE content_hash = ? AND scope_key = ? AND status = 'active' LIMIT 1"
+      ).get(h, scopeKey(parent.scope)) as { id: string } | undefined;
+      return !row;
+    });
+    if (kept.length === 0) return [];
+
+    const vectors = await this.embedTexts(kept.map((f) => f.content));
+    const children: Memory[] = [];
+
+    inTransaction(this.db, () => {
+      for (let i = 0; i < kept.length; i++) {
+        const fact = kept[i]!;
+        const hash = contentHash(fact.content);
+        const id = memoryId(hash, parent.scope, now, i);
+        const validAt = fact.eventDate ? (parseReferenceDate(fact.eventDate)?.toISOString() ?? parent.validAt) : parent.validAt;
+        const scores = { ...emptyScores() };
+        scores.quality = qualityScore(scores);
+        const metadata = { ...(parent.metadata ?? {}), distilled: true, derivedFrom: parent.id, ...(fact.eventDate ? { eventDate: fact.eventDate } : {}) };
+        const child: Memory = {
+          id,
+          scope: parent.scope,
+          kind: (fact.kind ?? "semantic") as MemoryKind,
+          content: fact.content,
+          contentHash: hash,
+          source: parent.source,
+          validAt,
+          invalidAt: null,
+          createdAt: now,
+          expiredAt: null,
+          status: "active",
+          sensitivity: "normal",
+          importance: Math.max(parent.importance, 0.7),
+          metadata,
+          version: 1,
+          lastUsedAt: null,
+          useCount: 0,
+          legalHold: parent.legalHold,
+          scores,
+          derivedFrom: parent.id,
+        };
+        this.db.prepare(
+          `INSERT INTO memories (id, scope_key, scope_json, scope_user_id, scope_agent_id, scope_session_id, scope_org_id,
+            scope_namespace, kind, content, content_hash, source_json, valid_at, invalid_at,
+            created_at, expired_at, status, sensitivity, importance, metadata_json, scores_json,
+            version, last_used_at, use_count, legal_hold, derived_from)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).run(
+          child.id,
+          scopeKey(child.scope),
+          JSON.stringify(child.scope),
+          child.scope.userId ?? null,
+          child.scope.agentId ?? null,
+          child.scope.sessionId ?? null,
+          child.scope.orgId ?? null,
+          child.scope.namespace ?? null,
+          child.kind,
+          child.content,
+          child.contentHash,
+          JSON.stringify(child.source ?? null),
+          child.validAt,
+          child.invalidAt,
+          child.createdAt,
+          child.expiredAt,
+          child.status,
+          child.sensitivity,
+          child.importance,
+          JSON.stringify(child.metadata),
+          JSON.stringify(child.scores),
+          child.version,
+          child.lastUsedAt,
+          child.useCount,
+          child.legalHold ? 1 : 0,
+          child.derivedFrom ?? null,
+        );
+        this.insertVersion(child, "distiller", "distilled from parent memory", now);
+        const vec = vectors[i] as Float64Array | undefined;
+        if (vec) this.storeEmbedding(child.id, vec, now);
+        try { this.storeMemoryFacts(child, now); } catch { /* best-effort */ }
+        if (fact.subject && fact.predicate && fact.object) {
+          const fid = `fact_${contentHash(`${child.id}|triple|${fact.subject}|${fact.predicate}|${fact.object}`).slice(0, 20)}`;
+          try {
+            this.db.prepare(
+              `INSERT OR REPLACE INTO memory_facts (id, memory_id, scope_key, kind, subject, predicate, object, value_text, valid_at, invalid_at, confidence, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            ).run(fid, child.id, scopeKey(child.scope), "triple", fact.subject, fact.predicate, fact.object, fact.object, child.validAt, null, fact.confidence ?? 0.7, now);
+          } catch { /* ignore */ }
+        }
+        try {
+          this.db.prepare("INSERT INTO memory_edges (from_memory, to_memory, relation, reason, created_at) VALUES (?, ?, 'distilled_from', ?, ?)")
+            .run(child.id, parent.id, "llm fact distillation", now);
+        } catch { /* ignore */ }
+        children.push(child);
+      }
+      if (children.length > 0) {
+        this.append("memory", parent.id, "memory.distilled", { count: children.length, childIds: children.map((c) => c.id) }, now);
+      }
+    });
+
+    return children;
+  }
   /**
    * Store a memory and run the write path: policy, dedupe, contradiction check,
    * scoring, ledger append, adapter mirror. Idempotent for identical content in
@@ -1179,6 +1319,37 @@ export class LumindClient {
 
     await this.adapterWrite(result.memory);
 
+    let distilled: Memory[] | undefined;
+    if (this.memoryDistiller && opts.distill !== false && result.memory.content.length >= 20) {
+      const callsToday = this.countDistillCallsToday(now);
+      if (callsToday >= this.distillLimits.maxPerDay) {
+        this.append("memory", result.memory.id, "memory.distill_skipped", { reason: "maxPerDay", callsToday, limit: this.distillLimits.maxPerDay }, now);
+      } else {
+        try {
+          let previousTurn: string | null = null;
+          const meta = result.memory.metadata as Record<string, unknown> | undefined;
+          const chunkParent = typeof meta?.chunkParent === "string" ? meta.chunkParent : null;
+          const chunkIndex = typeof meta?.chunkIndex === "number" ? meta.chunkIndex : null;
+          if (chunkParent && chunkIndex && chunkIndex > 0) {
+            const prev = this.db.prepare(
+              "SELECT content FROM memories WHERE status = 'active' AND json_extract(metadata_json, '$.chunkParent') = ? AND json_extract(metadata_json, '$.chunkIndex') = ? LIMIT 1"
+            ).get(chunkParent, chunkIndex - 1) as { content: string } | undefined;
+            previousTurn = prev?.content?.slice(0, 500) ?? null;
+          }
+          const raw = await this.memoryDistiller({
+            memoryId: result.memory.id,
+            content: result.memory.content,
+            role: typeof meta?.role === "string" ? meta.role : null,
+            referenceDate: (typeof meta?.sessionDate === "string" ? meta.sessionDate : null) ?? result.memory.validAt ?? null,
+            previousTurn,
+          });
+          distilled = await this.persistDistilledChildren(result.memory, raw, now);
+        } catch (err) {
+          this.append("memory", result.memory.id, "memory.distill_failed", { message: err instanceof Error ? err.message : String(err) }, now);
+        }
+      }
+    }
+
     return {
       memory: result.memory,
       duplicateOf: bestDup ? (bestDup as { memory: Memory }).memory.id : null,
@@ -1186,6 +1357,7 @@ export class LumindClient {
       reviewItems: result.reviewItems,
       peerCapHit,
       peersCompared: peers.length,
+      ...(distilled && distilled.length > 0 ? { distilled } : {}),
     };
   }
 
@@ -1887,25 +2059,40 @@ export class LumindClient {
       throw new LumindError("conflict", `memory ${id} is already forgotten`, { details: { id } });
     }
     const mode = opts.mode ?? "soft";
+    const cascadedIds: string[] = [];
     inTransaction(this.db, () => {
-      if (mode === "hard") {
-        this.db
-          .prepare(
-            `UPDATE memories SET status = 'forgotten', content = '[forgotten]', metadata_json = '{}',
-             source_json = NULL, expired_at = ?, invalid_at = ? WHERE id = ?`,
-          )
-          .run(now, now, id);
-        this.db.prepare("DELETE FROM memory_embeddings WHERE memory_id = ?").run(id);
-        this.append("memory", id, "memory.forgotten", { reason: opts.reason, mode: "hard" }, now);
-      } else {
-        this.db
-          .prepare("UPDATE memories SET status = 'forgotten', expired_at = ?, invalid_at = ? WHERE id = ?")
-          .run(now, now, id);
-        this.append("memory", id, "memory.forgotten", { reason: opts.reason, mode: "soft" }, now);
+      const childRows = this.db.prepare(
+        "SELECT id FROM memories WHERE derived_from = ? AND status = 'active'"
+      ).all(id) as { id: string }[];
+      const forgetOne = (targetId: string, reason: string) => {
+        if (mode === "hard") {
+          this.db
+            .prepare(
+              `UPDATE memories SET status = 'forgotten', content = '[forgotten]', metadata_json = '{}',
+               source_json = NULL, expired_at = ?, invalid_at = ? WHERE id = ?`,
+            )
+            .run(now, now, targetId);
+          this.db.prepare("DELETE FROM memory_embeddings WHERE memory_id = ?").run(targetId);
+          this.append("memory", targetId, "memory.forgotten", { reason, mode: "hard" }, now);
+        } else {
+          this.db
+            .prepare("UPDATE memories SET status = 'forgotten', expired_at = ?, invalid_at = ? WHERE id = ?")
+            .run(now, now, targetId);
+          this.append("memory", targetId, "memory.forgotten", { reason, mode: "soft" }, now);
+        }
+        this.recordPolicyDecisions(targetId, [{ policy: "forget", decision: "allow", reason: `${mode} forget: ${reason}` }], now);
+      };
+
+      forgetOne(id, opts.reason);
+      for (const child of childRows) {
+        forgetOne(child.id, `cascaded from parent ${id}: ${opts.reason}`);
+        cascadedIds.push(child.id);
       }
-      this.recordPolicyDecisions(id, [{ policy: "forget", decision: "allow", reason: `${mode} forget: ${opts.reason}` }], now);
     });
     await this.adapterDelete(id);
+    for (const childId of cascadedIds) {
+      await this.adapterDelete(childId);
+    }
   }
 
   /** List review items (duplicates, contradictions, stale, PII), newest first. */

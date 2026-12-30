@@ -46,14 +46,15 @@ test("migrations: a 0.1.0 database (user_version 0) upgrades in place, keeps dat
     const lines: Record<string, unknown>[] = [];
     for await (const line of v2.export()) lines.push(JSON.parse(line) as Record<string, unknown>);
     const migrations = lines.filter((e) => e.event === "schema.migrated");
-    assert.equal(migrations.length, 4, "v1 baseline + v2 scope + v3 facts + v4 episodes/entities");
+    assert.equal(migrations.length, 5, "v1 baseline + v2 scope + v3 facts + v4 episodes/entities + v5 distillation link");
     assert.ok(migrations.some((e) => (e.payload as { name?: string }).name === "baseline-0.1.0-schema"));
     assert.ok(migrations.some((e) => (e.payload as { name?: string; to?: number }).name === "normalized-scope-columns" && (e.payload as { to?: number }).to === 2));
     assert.ok(migrations.some((e) => (e.payload as { name?: string; to?: number }).name === "graph-ready-facts" && (e.payload as { to?: number }).to === 3));
     assert.ok(migrations.some((e) => (e.payload as { name?: string; to?: number }).name === "graph-episodes-entities" && (e.payload as { to?: number }).to === 4));
+    assert.ok(migrations.some((e) => (e.payload as { name?: string; to?: number }).name === "distilled-derived-from-link" && (e.payload as { to?: number }).to === 5));
 
     v2.close();
-    const backups = existsSync(`${dbPath}.pre-v0-schema-v4.bak`);
+    const backups = existsSync(`${dbPath}.pre-v0-schema-v5.bak`);
     assert.equal(backups, true, "a pre-migration backup copy exists next to the database");
 
     // Reopening a current database applies nothing and writes no new event.
@@ -62,7 +63,7 @@ test("migrations: a 0.1.0 database (user_version 0) upgrades in place, keeps dat
     for await (const line of v3.export()) {
       if ((JSON.parse(line) as { event: string }).event === "schema.migrated") count++;
     }
-    assert.equal(count, 4);
+    assert.equal(count, 5);
     v3.close();
   } finally {
     cleanupDir(dir);

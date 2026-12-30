@@ -192,7 +192,7 @@ test("mcp: stdio JSON-RPC round trip with tools, prompts and resources", { timeo
     // ops scope: the deploy memory from earlier in this test plus both timeouts.
     assert.equal(health.total, 3);
 
-    const ledgerCall = await request("tools/call", { name: "memory_ledger", arguments: { limit: 5 } });
+    const ledgerCall = await request("tools/call", { name: "memory_ledger", arguments: { limit: 20 } });
     const ledgerEvents = JSON.parse(ledgerCall.result?.content?.[0]?.text ?? "[]") as { event: string }[];
     assert.ok(ledgerEvents.length > 0 && ledgerEvents.some((e) => e.event === "memory.remembered"));
 

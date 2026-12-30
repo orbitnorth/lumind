@@ -47,6 +47,7 @@ export type Memory = {
   useCount: number;
   legalHold: boolean;
   scores: MemoryScores;
+  derivedFrom?: string | null;
 };
 
 export type RememberInput = {
@@ -66,6 +67,8 @@ export type DedupeMethod = "exact" | "minhash" | "embedding" | "cascade" | "off"
 export type RememberOptions = {
   dedupe?: DedupeMethod;
   contradiction?: "flag" | "off" | "judge";
+  /** When a memoryDistiller is configured, set false to skip distillation for this write. */
+  distill?: boolean;
 };
 
 export type ContradictionCandidate = {
@@ -135,6 +138,8 @@ export type RememberResult = {
   peerCapHit?: boolean;
   /** How many peers dedupe/contradiction actually compared against. */
   peersCompared?: number;
+  /** Distilled child facts stored for this memory (opt-in distillation only). */
+  distilled?: Memory[];
 };
 
 export type RecallHit = {

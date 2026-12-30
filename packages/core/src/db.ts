@@ -158,7 +158,7 @@ CREATE INDEX IF NOT EXISTS idx_ledger_entity ON ledger_events(entity, entity_id)
 // non-empty file on disk, a `VACUUM INTO` backup copy is written next to it
 // (`<db>.pre-v<from>-schema-v<to>.bak`, numbered if one already exists).
 
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 export type SchemaMigration = {
   version: number;
@@ -259,6 +259,19 @@ export const MIGRATIONS: SchemaMigration[] = [
         );
         CREATE INDEX IF NOT EXISTS idx_memory_episodes_scope ON memory_episodes(scope_key, occurred_at);
       `);
+    },
+  },
+  {
+    version: 5,
+    name: "distilled-derived-from-link",
+    up: (db) => {
+      const existing = new Set(
+        (db.prepare("PRAGMA table_info(memories)").all() as { name: string }[]).map((c) => c.name),
+      );
+      if (!existing.has("derived_from")) {
+        db.exec("ALTER TABLE memories ADD COLUMN derived_from TEXT");
+      }
+      db.exec("CREATE INDEX IF NOT EXISTS idx_memories_derived_from ON memories(derived_from)");
     },
   },
 ];

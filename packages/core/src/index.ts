@@ -14,5 +14,6 @@ export * from "./evidence.ts";
 export * from "./compose.ts";
 export * from "./decompose.ts";
 export * from "./rerank.ts";
+export * from "./distill.ts";
 export * from "./packer.ts";
 export * from "./retention.ts";

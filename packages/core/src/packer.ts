@@ -170,6 +170,7 @@ function headerTagsOf(memory: Memory): string {
   if (typeof meta.role === "string" && (meta.role === "user" || meta.role === "assistant" || meta.role === "tool")) {
     parts.push(meta.role);
   }
+  if (meta.distilled === true) parts.push("fact");
   return parts.length > 0 ? ` (${parts.join(" | ")})` : "";
 }
 
@@ -847,7 +848,7 @@ export function packContext(input: PackInput): PackedContext {
           memId: s.memory.id,
           dateStr,
           sent: sent + includeRes,
-          score: s.score + (termBonusById.get(s.memory.id) ?? 0) + roleBonus + valueBonus,
+          score: s.score + (termBonusById.get(s.memory.id) ?? 0) + roleBonus + valueBonus + (s.memory.metadata?.distilled === true ? 0.35 : 0),
           role,
           hasValue,
           orderInMem,
@@ -1001,6 +1002,7 @@ export function packContext(input: PackInput): PackedContext {
     : { kind: "none", confidence: "low", summaryLines: [], sources: [] };
   const resolvedStyle = resolveAnswerStyle(input.query, input.answerStyle);
 
+  const distilledIncluded = arranged.filter((s) => s.memory.metadata?.distilled === true).length;
   const manifest: Manifest = {
     manifestVersion: 1,
     requestId: input.requestId,
@@ -1010,7 +1012,7 @@ export function packContext(input: PackInput): PackedContext {
     tokenizer: { id: tokenizer.id, exact: tokenizer.exact },
     embedding: input.embedding ?? { modelId: HASH_EMBEDDING_MODEL_ID, dimensions: HASH_EMBEDDING_DIMS, provider: "hash", fallback: true },
     sections: manifestSections,
-    retrieval: input.retrieval,
+    retrieval: distilledIncluded > 0 ? { ...input.retrieval, distilledIncluded } : input.retrieval,
     items,
     excluded: [...excluded.values()],
     cache,
