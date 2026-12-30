@@ -160,10 +160,14 @@ export function checkContradiction(
     };
   }
 
+  // Guard: long conversational chunks share incidental topic words, numbers
+  // (e.g. numbered lists 1/2/3/4), and temporal adverbs ("now"). Only run
+  // heuristic contradiction/update suppression on focused factual statements
+  // or near-identical rewrites.
+  const focusedPair = (a.length <= 280 && b.length <= 280) || overlap >= 0.6;
+  const focusedNegation = (sharedTerms.length <= 8 && (a.length <= 400 && b.length <= 400)) || focusedPair;
+
   // Rule 1: negation polarity differs on a shared topic.
-  // Guard: long conversational chunks share many incidental terms; negation
-  // polarity alone is noisy there (false-positive suppression in pack).
-  const focusedNegation = sharedTerms.length <= 8 || (a.length <= 280 && b.length <= 280) || overlap >= 0.6;
   if ((negA > 0) !== (negB > 0) && focusedNegation) {
     return {
       ...base,
@@ -175,7 +179,7 @@ export function checkContradiction(
   }
 
   // Rule 2: same preference/usage frame with a different value.
-  if (tailA && tailB && tailA !== tailB && sameSlotFrame) {
+  if (focusedPair && tailA && tailB && tailA !== tailB && sameSlotFrame) {
     const sameFrame = overlap >= 0.3;
     if (sameFrame) {
       const numericValue = /\d/.test(tailA) || /\d/.test(tailB);
@@ -191,11 +195,14 @@ export function checkContradiction(
   }
 
   // Rule 3: same topic, different numbers/codes/day => likely an update.
-  {
+  // Require high non-numeric overlap so distinct events that merely share a
+  // verb or month ("planted tomatoes on May 1" vs "planted marigolds on May 10")
+  // or numbered instruction lists (1/2/3/4/5) are never suppressed.
+  if (focusedPair) {
     const topicSim = nonNumericOverlap(a, b);
-    const numDiff = numsA.length > 0 && numsB.length > 0 && numsA.join(",") !== numsB.join(",");
+    const numDiff = numsA.length > 0 && numsB.length > 0 && numsA.length <= 4 && numsB.length <= 4 && numsA.join(",") !== numsB.join(",");
     const codeDiff = codesA.length > 0 && codesB.length > 0 && codesA.join(",") !== codesB.join(",");
-    if (topicSim >= 0.2 && (numDiff || codeDiff || differentDays)) {
+    if (topicSim >= 0.55 && (numDiff || codeDiff || differentDays)) {
       const what = numDiff ? "numbers" : codeDiff ? "codes" : "schedule/day";
       const from = numDiff ? numsA.join("/") : codeDiff ? codesA.join("/") : daysA.join("/");
       const to = numDiff ? numsB.join("/") : codeDiff ? codesB.join("/") : daysB.join("/");
@@ -210,7 +217,7 @@ export function checkContradiction(
   }
 
   // Rule 4: explicit temporal language plus a shared topic.
-  if (temporal && overlap >= 0.25) {
+  if (focusedPair && temporal && overlap >= 0.25) {
     return {
       ...base,
       candidate: true,

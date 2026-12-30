@@ -10,5 +10,6 @@ export * from "./scorers.ts";
 export * from "./contradiction.ts";
 export * from "./policy.ts";
 export * from "./manifest.ts";
+export * from "./evidence.ts";
 export * from "./packer.ts";
 export * from "./retention.ts";

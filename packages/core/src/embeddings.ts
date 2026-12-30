@@ -117,12 +117,16 @@ type FeatureExtractor = (
   opts: { pooling: "mean"; normalize: boolean },
 ) => Promise<{ dims: number[]; data: Float32Array }>;
 
+// Share loaded ONNX pipelines across clients in the same process so creating
+// multiple Lumind instances (multi-tenant or eval loops) never reloads the
+// model weights from disk.
+const ONNX_PIPELINE_CACHE = new Map<string, Promise<FeatureExtractor>>();
+
 export class LocalOnnxEmbeddingProvider implements EmbeddingProvider {
   readonly kind = "local-onnx" as const;
   readonly modelId: string;
   readonly dimensions: number;
   private readonly opts: LocalEmbeddingOptions;
-  private extractor: Promise<FeatureExtractor> | null = null;
 
   constructor(opts: LocalEmbeddingOptions = {}) {
     this.opts = opts;
@@ -131,16 +135,23 @@ export class LocalOnnxEmbeddingProvider implements EmbeddingProvider {
   }
 
   private load(): Promise<FeatureExtractor> {
-    this.extractor ??= (async () => {
-      const transformers = await import("@huggingface/transformers");
-      const env = transformers.env;
-      env.cacheDir = this.opts.cacheDir ?? defaultModelCacheDir();
-      env.allowLocalModels = true;
-      env.allowRemoteModels = this.opts.allowRemote ?? false;
-      const pipe = await transformers.pipeline("feature-extraction", this.modelId, { dtype: this.opts.dtype ?? "q8" });
-      return pipe as unknown as FeatureExtractor;
-    })();
-    return this.extractor;
+    const cacheDir = this.opts.cacheDir ?? defaultModelCacheDir();
+    const dtype = this.opts.dtype ?? "q8";
+    const key = `${cacheDir}|${this.modelId}|${dtype}|${this.opts.allowRemote ? 1 : 0}`;
+    let pending = ONNX_PIPELINE_CACHE.get(key);
+    if (!pending) {
+      pending = (async () => {
+        const transformers = await import("@huggingface/transformers");
+        const env = transformers.env;
+        env.cacheDir = cacheDir;
+        env.allowLocalModels = true;
+        env.allowRemoteModels = this.opts.allowRemote ?? false;
+        const pipe = await transformers.pipeline("feature-extraction", this.modelId, { dtype });
+        return pipe as unknown as FeatureExtractor;
+      })();
+      ONNX_PIPELINE_CACHE.set(key, pending);
+    }
+    return pending;
   }
 
   async embed(texts: string[]): Promise<number[][]> {

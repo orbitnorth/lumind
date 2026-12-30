@@ -99,35 +99,64 @@ export function cosine(a: Float64Array, b: Float64Array): number {
 }
 
 // Standard BM25 over a fixed document set.
+// Uses stopword-filtered content words when the query contains any (falling
+// back to all tokens otherwise) and precomputes per-doc term-frequency maps
+// for O(docs + queryTerms * matchingDocs) performance.
 export function bm25Scores(
   query: string,
   docs: readonly string[],
   k1 = 1.5,
   b = 0.75,
 ): number[] {
-  const qTerms = [...new Set(tokenize(query))];
-  const docTokens = docs.map((d) => tokenize(d));
+  const qContent = contentWords(query);
+  const qTerms = [...new Set(qContent.length > 0 ? qContent : tokenize(query))];
   const N = docs.length;
-  const avgdl = docTokens.reduce((a, t) => a + t.length, 0) / Math.max(1, N);
+  if (N === 0 || qTerms.length === 0) return new Array(N).fill(0);
+
+  const docLengths = new Array<number>(N);
+  const docTfs = new Array<Map<string, number>>(N);
+  let totalLen = 0;
+  for (let i = 0; i < N; i++) {
+    const tokens = tokenize(docs[i] as string);
+    docLengths[i] = tokens.length;
+    totalLen += tokens.length;
+    const tf = new Map<string, number>();
+    for (let j = 0; j < tokens.length; j++) {
+      const t = tokens[j] as string;
+      tf.set(t, (tf.get(t) ?? 0) + 1);
+    }
+    docTfs[i] = tf;
+  }
+  const avgdl = totalLen / Math.max(1, N) || 1;
+  const qTermSet = new Set(qTerms);
   const df = new Map<string, number>();
-  for (const term of qTerms) {
+  for (const term of qTermSet) {
     let n = 0;
-    for (const t of docTokens) if (t.includes(term)) n++;
+    for (let i = 0; i < N; i++) {
+      if ((docTfs[i] as Map<string, number>).has(term)) n++;
+    }
     df.set(term, n);
   }
-  return docTokens.map((tokens) => {
-    const tf = new Map<string, number>();
-    for (const t of tokens) tf.set(t, (tf.get(t) ?? 0) + 1);
+  const idfByTerm = new Map<string, number>();
+  for (const term of qTermSet) {
+    const n = df.get(term) ?? 0;
+    idfByTerm.set(term, Math.log(1 + (N - n + 0.5) / (n + 0.5)));
+  }
+
+  const out = new Array<number>(N);
+  for (let i = 0; i < N; i++) {
+    const tf = docTfs[i] as Map<string, number>;
+    const dl = docLengths[i] as number;
+    const denomBase = k1 * (1 - b + b * (dl / avgdl));
     let score = 0;
     for (const term of qTerms) {
-      const f = tf.get(term) ?? 0;
-      if (f === 0) continue;
-      const n = df.get(term) ?? 0;
-      const idf = Math.log(1 + (N - n + 0.5) / (n + 0.5));
-      score += idf * ((f * (k1 + 1)) / (f + k1 * (1 - b + b * (tokens.length / avgdl))));
+      const f = tf.get(term);
+      if (!f) continue;
+      score += (idfByTerm.get(term) as number) * ((f * (k1 + 1)) / (f + denomBase));
     }
-    return score;
-  });
+    out[i] = score;
+  }
+  return out;
 }
 
 // Reciprocal rank fusion over ranked id lists (k=60, the common default).

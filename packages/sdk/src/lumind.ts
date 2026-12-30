@@ -25,9 +25,12 @@ import {
   defaultSections,
   embed,
   evaluateWritePolicy,
+  extractAttributeFacts,
+  extractEvidenceSignals,
   fromJson,
   memoryPolicy,
   packContext,
+  planQuery,
   qualityScore,
   redactPii,
   requestId,
@@ -582,35 +585,71 @@ export class LumindClient {
 
   private storeMemoryFacts(memory: Memory, at: string): void {
     const signals = (memory.metadata as any)?.signals;
-    if (!signals) return;
+    const attrFacts = extractAttributeFacts(memory.content);
+    if (!signals && attrFacts.length === 0) return;
+
     const insert = this.db.prepare(
       `INSERT OR REPLACE INTO memory_facts (id, memory_id, scope_key, kind, subject, predicate, object, value_text, valid_at, invalid_at, confidence, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const invalidate = this.db.prepare(
+      `UPDATE memory_facts SET invalid_at = ?
+       WHERE scope_key = ? AND kind = 'attribute' AND subject = ? AND predicate = ?
+         AND invalid_at IS NULL AND memory_id <> ?`,
+    );
+    const insertEntity = this.db.prepare(
+      `INSERT OR IGNORE INTO memory_entities (id, scope_key, name, kind, created_at) VALUES (?, ?, ?, ?, ?)`,
     );
     const sk = scopeKey(memory.scope);
-    const add = (kind: string, value: string, subject: string | null = null, predicate: string | null = null, object: string | null = null) => {
-      const id = memoryId(contentHash(memory.id + "|" + kind + "|" + value), memory.scope, at, 0);
-      // temporal invalidation: invalidate older active fact for same scope+kind+subject+predicate
-      if (subject && predicate) {
-        this.db.prepare(`UPDATE memory_facts SET invalid_at = ? WHERE scope_key=? AND kind=? AND subject=? AND predicate=? AND invalid_at IS NULL AND memory_id <> ?`)
-          .run(at, sk, kind, subject, predicate, memory.id);
-      }
-      insert.run(id, memory.id, sk, kind, subject, predicate, object, value, memory.validAt, memory.invalidAt, 0.6, at);
+    const sessionDate =
+      (typeof (memory.metadata as any)?.sessionDate === "string" && (memory.metadata as any).sessionDate) ||
+      (typeof (memory.metadata as any)?.timestamp === "string" && (memory.metadata as any).timestamp) ||
+      null;
+    const effectiveValidAt = sessionDate ?? memory.validAt;
+
+    const add = (
+      kind: string,
+      value: string,
+      subject: string | null = null,
+      predicate: string | null = null,
+      object: string | null = null,
+      confidence = 0.6,
+    ) => {
+      const id = `fact_${contentHash(`${memory.id}|${kind}|${subject ?? ""}|${predicate ?? ""}|${value}`).slice(0, 20)}`;
+      insert.run(id, memory.id, sk, kind, subject, predicate, object, value, effectiveValidAt, memory.invalidAt, confidence, at);
     };
-    for (const d of (signals.dates ?? []).slice(0,8)) add("date", String(d));
-    for (const n of (signals.numbers ?? []).slice(0,8)) add("number", String(n));
-    for (const e of (signals.entities ?? []).slice(0,8)) {
-      add("entity", String(e), String(e), "mentioned_in", memory.id);
-      const entId = memoryId(contentHash(sk + "|entity|" + String(e).toLowerCase()), memory.scope, at, 0);
-      try { this.db.prepare(`INSERT OR IGNORE INTO memory_entities (id, scope_key, name, kind, created_at) VALUES (?, ?, ?, ?, ?)`).run(entId, sk, String(e), "entity", at); } catch {}
+
+    // Single-valued attribute facts: invalidate older active row for the same (scope, subject, predicate).
+    for (const f of attrFacts) {
+      invalidate.run(at, sk, f.subject, f.predicate, memory.id);
+      add("attribute", f.valueText, f.subject, f.predicate, f.object, f.confidence);
     }
-    for (const d of (signals.durations ?? []).slice(0,8)) add("duration", String(d));
-    for (const t of (signals.timePhrases ?? []).slice(0,8)) add("time_phrase", String(t));
-    for (const d of (signals.normalizedDates ?? []).slice(0,8)) add("date_normalized", String(d));
-    try {
-      this.db.prepare(`INSERT OR REPLACE INTO memory_episodes (id, memory_id, scope_key, content, occurred_at, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
-        .run(memory.id + ":episode", memory.id, sk, memory.content.slice(0, 500), memory.validAt ?? at, at);
-    } catch {}
+
+    // Additive signal facts: NEVER invalidate earlier memories that mention the same entity.
+    if (signals) {
+      for (const d of (signals.dates ?? []).slice(0, 8)) add("date", String(d));
+      for (const n of (signals.numbers ?? []).slice(0, 8)) add("number", String(n));
+      for (const e of (signals.entities ?? []).slice(0, 8)) {
+        const name = String(e);
+        add("entity", name, name.toLowerCase(), "mentioned_in", memory.id, 0.6);
+        const entId = `ent_${contentHash(`${sk}|entity|${name.toLowerCase()}`).slice(0, 20)}`;
+        insertEntity.run(entId, sk, name, "entity", at);
+      }
+      for (const d of (signals.durations ?? []).slice(0, 8)) add("duration", String(d));
+      for (const t of (signals.timePhrases ?? []).slice(0, 8)) add("time_phrase", String(t));
+      const resolvedRefs = Array.isArray(signals.resolvedRefs) ? signals.resolvedRefs : [];
+      if (resolvedRefs.length > 0) {
+        for (const r of resolvedRefs.slice(0, 8)) {
+          add("date_normalized", String(r.date), null, "resolved_from", String(r.raw), 0.75);
+        }
+      } else {
+        for (const d of (signals.normalizedDates ?? []).slice(0, 8)) add("date_normalized", String(d));
+      }
+    }
+
+    this.db
+      .prepare(`INSERT OR REPLACE INTO memory_episodes (id, memory_id, scope_key, content, occurred_at, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run(`${memory.id}:episode`, memory.id, sk, memory.content.slice(0, 500), effectiveValidAt ?? at, at);
   }
 
   private storeEmbedding(memoryIdValue: string, vector: Float64Array, at: string): void {
@@ -626,10 +665,17 @@ export class LumindClient {
 
   private loadEmbeddings(memoryIds: readonly string[]): Map<string, Float64Array> {
     const out = new Map<string, Float64Array>();
-    const stmt = this.db.prepare("SELECT vector, dimensions FROM memory_embeddings WHERE memory_id = ? AND model_id = ?");
-    for (const id of memoryIds) {
-      const row = stmt.get(id, this.embedding.modelId) as { vector: Uint8Array; dimensions: number } | undefined;
-      if (row) out.set(id, this.decodeVector(row.vector, row.dimensions));
+    if (memoryIds.length === 0) return out;
+    const chunkSize = 500;
+    for (let i = 0; i < memoryIds.length; i += chunkSize) {
+      const chunk = memoryIds.slice(i, i + chunkSize);
+      const ph = chunk.map(() => "?").join(",");
+      const rows = this.db
+        .prepare(`SELECT memory_id, vector, dimensions FROM memory_embeddings WHERE model_id = ? AND memory_id IN (${ph})`)
+        .all(this.embedding.modelId, ...chunk) as { memory_id: string; vector: Uint8Array; dimensions: number }[];
+      for (const row of rows) {
+        out.set(row.memory_id, this.decodeVector(row.vector, row.dimensions));
+      }
     }
     return out;
   }
@@ -778,9 +824,19 @@ export class LumindClient {
 
     const hash = contentHash(outcome.content);
     const sk = scopeKey(scope);
-    const sessionDate = (typeof (input.metadata as any)?.sessionDate === 'string' ? (input.metadata as any).sessionDate : null) || (typeof (input.metadata as any)?.timestamp === 'string' ? (input.metadata as any).timestamp : null); const extracted = this.extractSignals(outcome.content, input.validAt ?? sessionDate ?? now);
+    const sessionDate =
+      (typeof (input.metadata as any)?.sessionDate === "string" ? (input.metadata as any).sessionDate : null) ||
+      (typeof (input.metadata as any)?.timestamp === "string" ? (input.metadata as any).timestamp : null);
+    const extracted = extractEvidenceSignals(outcome.content, input.validAt ?? sessionDate ?? now);
     const metadata: Record<string, unknown> = { ...(input.metadata ?? {}) };
-    if (!metadata.signals && (extracted.dates.length || extracted.numbers.length || extracted.entities.length)) {
+    const hasSignal =
+      extracted.dates.length > 0 ||
+      extracted.numbers.length > 0 ||
+      extracted.entities.length > 0 ||
+      extracted.timePhrases.length > 0 ||
+      extracted.durations.length > 0 ||
+      extracted.normalizedDates.length > 0;
+    if (!metadata.signals && hasSignal) {
       metadata.signals = extracted;
     }
     const dupRow = this.db
@@ -816,14 +872,23 @@ export class LumindClient {
       limit?: "per-write" | "per-day";
     }[] = [];
 
-    // One embedding batch for the new content and its peers; the same vectors
-    // feed dedupe, the contradiction gate and the stored projection.
-    const peerTexts = peers.map((p) => p.content);
-    const embeddedTexts = [outcome.content, ...peerTexts];
-    const embeddedVectors = await this.embedTexts(embeddedTexts);
+    // Reuse cached embeddings for peers so remember() runs O(1) embedding
+    // calls per write instead of re-embedding up to peerCap peers with ONNX
+    // on every single write.
+    const cachedPeerVectors = this.loadEmbeddings(peers.map((p) => p.id));
+    const missingPeers = peers.filter((p) => !cachedPeerVectors.has(p.id));
+    const textsToEmbed = [outcome.content, ...missingPeers.map((p) => p.content)];
+    const newlyEmbedded = await this.embedTexts(textsToEmbed);
+    const contentVector = newlyEmbedded[0] as Float64Array;
     const vectorByText = new Map<string, Float64Array>();
-    embeddedTexts.forEach((text, i) => {
-      if (!vectorByText.has(text)) vectorByText.set(text, embeddedVectors[i] as Float64Array);
+    vectorByText.set(outcome.content, contentVector);
+    for (const peer of peers) {
+      const vec = cachedPeerVectors.get(peer.id);
+      if (vec && !vectorByText.has(peer.content)) vectorByText.set(peer.content, vec);
+    }
+    missingPeers.forEach((peer, idx) => {
+      const vec = newlyEmbedded[idx + 1] as Float64Array;
+      if (vec && !vectorByText.has(peer.content)) vectorByText.set(peer.content, vec);
     });
     const similarity = (a: string, b: string): number => {
       const va = vectorByText.get(a);
@@ -831,7 +896,6 @@ export class LumindClient {
       return va && vb ? cosine(va, vb) : cosine(embed(a), embed(b));
     };
     const embeddingLabel = `${this.embedding.kind}:${this.embedding.modelId}`;
-    const contentVector = vectorByText.get(outcome.content) as Float64Array;
 
     for (const peer of peers) {
       if (opts.dedupe !== "off") {
@@ -1247,80 +1311,119 @@ export class LumindClient {
       })
       .filter((c): c is NonNullable<typeof c> => c !== null);
 
-    // P4 retrieval fusion: boost candidates with entity/fact matches and add fact-route candidates.
+    // P4 + multi-aspect retrieval fusion (bounded, stopword-free, zero N+1).
+    const plan = planQuery(request.query);
+    const activeById = new Map(active.map((m) => [m.id, m]));
     try {
-      const qTokens = request.query.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 2);
-      if (qTokens.length > 0) {
-        // boost existing candidates
+      const factTerms = plan.coreTerms.filter((t) => t.length >= 3).slice(0, 8);
+      if (factTerms.length > 0) {
         if (candidates.length > 0) {
-          const ids = candidates.map(c => c.memory.id);
-          const ph = ids.map(() => "?").join(",");
-          const factRows = this.db.prepare(`SELECT memory_id, value_text, kind FROM memory_facts WHERE memory_id IN (${ph}) AND invalid_at IS NULL`).all(...ids) as any[];
+          const ids = candidates.map((c) => c.memory.id);
           const byIdFacts = new Map<string, string[]>();
-          for (const r of factRows) {
-            const arr = byIdFacts.get(r.memory_id) ?? []; arr.push(String(r.value_text||"").toLowerCase()); byIdFacts.set(r.memory_id, arr);
+          const chunkSize = 400;
+          for (let i = 0; i < ids.length; i += chunkSize) {
+            const slice = ids.slice(i, i + chunkSize);
+            const ph = slice.map(() => "?").join(",");
+            const factRows = this.db
+              .prepare(`SELECT memory_id, value_text, object FROM memory_facts WHERE memory_id IN (${ph}) AND invalid_at IS NULL`)
+              .all(...slice) as { memory_id: string; value_text: string | null; object: string | null }[];
+            for (const r of factRows) {
+              const arr = byIdFacts.get(r.memory_id) ?? [];
+              if (r.value_text) arr.push(r.value_text.toLowerCase());
+              if (r.object && !r.object.startsWith("mem_")) arr.push(r.object.toLowerCase());
+              byIdFacts.set(r.memory_id, arr);
+            }
           }
           for (const c of candidates) {
             const vals = byIdFacts.get(c.memory.id);
-            if (!vals || vals.length===0) continue;
+            if (!vals || vals.length === 0) continue;
             let hits = 0;
-            for (const qt of qTokens) if (vals.some(v => v.includes(qt))) hits++;
-            if (hits > 0) c.score = round(c.score + Math.min(0.06, hits * 0.01), 4);
+            for (const qt of factTerms) if (vals.some((v) => v.includes(qt))) hits++;
+            if (hits > 0) c.score = round(c.score + Math.min(0.08, hits * 0.02), 4);
           }
         }
-        // fact-route: find additional memories via fact matches in scope
+
         const { clauses, params } = this.scopeWhere(scope);
-        const scopeSql = clauses.length ? clauses.join(" AND ") : "1=1";
-        const factConds = qTokens.slice(0,6).map(()=>"(LOWER(value_text) LIKE ?)").join(" OR ");
-        if (factConds) {
-          const likeParams = qTokens.slice(0,6).map(t=>`%${t}%`);
-          const rows = this.db.prepare(
-            `SELECT DISTINCT f.memory_id as id FROM memory_facts f JOIN memories m ON m.id=f.memory_id
-             WHERE f.invalid_at IS NULL AND (${factConds}) AND m.status='active' AND (${scopeSql.replace(/scope_/g,'m.scope_')}) LIMIT 20`
-          ).all(...likeParams, ...params) as any[];
-          const seenIds = new Set(candidates.map(c=>c.memory.id));
-          for (const row of rows) {
-            const id = String(row.id);
-            if (seenIds.has(id)) continue;
-            const mem = this.getMemory(id);
-            if (!mem || mem.status !== "active" || !scopeMatches(mem.scope, scope)) continue;
-            if (!byMemory.has(mem.id)) {
-              const [vector] = await this.embedTexts([mem.content]);
-              byMemory.set(mem.id, vector as Float64Array);
-            }
-            candidates.push({ memory: mem, score: 0.35, bm25: 0, vector: 0, rank: candidates.length + 1 });
-            seenIds.add(id);
+        const scopeSql = clauses.length ? clauses.map((cl) => `m.${cl}`).join(" AND ") : "1=1";
+        const factConds = factTerms.map(() => "(LOWER(f.value_text) LIKE ? OR LOWER(COALESCE(f.object, '')) LIKE ?)").join(" OR ");
+        const likeParams = factTerms.flatMap((t) => [`%${t}%`, `%${t}%`]);
+        const factCandidates = this.db
+          .prepare(
+            `SELECT f.memory_id AS id, COUNT(*) AS hit_count
+             FROM memory_facts f
+             JOIN memories m ON m.id = f.memory_id
+             WHERE f.invalid_at IS NULL
+               AND f.kind IN ('entity', 'attribute', 'date', 'date_normalized', 'duration')
+               AND (${factConds})
+               AND m.status = 'active'
+               AND (${scopeSql})
+             GROUP BY f.memory_id
+             ORDER BY hit_count DESC
+             LIMIT 12`,
+          )
+          .all(...likeParams, ...params) as { id: string; hit_count: number | bigint }[];
+
+        const seenIds = new Set(candidates.map((c) => c.memory.id));
+        const maxHits = Math.max(1, ...factCandidates.map((r) => Number(r.hit_count)));
+        for (const row of factCandidates) {
+          const id = String(row.id);
+          if (seenIds.has(id)) continue;
+          const mem = activeById.get(id) ?? this.getMemory(id);
+          if (!mem || mem.status !== "active" || !scopeMatches(mem.scope, scope)) continue;
+          if (!byMemory.has(mem.id)) {
+            const [vector] = await this.embedTexts([mem.content]);
+            byMemory.set(mem.id, vector as Float64Array);
           }
+          const normHit = Number(row.hit_count) / maxHits;
+          candidates.push({ memory: mem, score: round(0.25 + 0.25 * normHit, 4), bm25: 0, vector: 0, rank: candidates.length + 1 });
+          seenIds.add(id);
         }
       }
     } catch { /* best-effort */ }
 
-    // Narrow aspect recall union: only for explicit comparison ("X or Y"/"vs"/"which first")
-    // to recover missing sides. Capped tightly to avoid noise.
-    const isComparison = /\b(which\s+.+\s+(?:first|last|earlier|later)|\b(?:or|vs\.?|versus)\b.+\b(?:first|last|before|after)\b)/i.test(request.query);
-    const aspects = isComparison ? this.extractPackAspects(request.query) : [];
-    if (isComparison && aspects.length >= 2 && candidates.length > 0) {
+    // Per-aspect recall union: for any multi-aspect query, retrieve bounded hits per side.
+    if (plan.needsCoverage && plan.aspects.length >= 2 && active.length > 0) {
       const seenIds = new Set(candidates.map((c) => c.memory.id));
+      const candidateMap = new Map(candidates.map((c) => [c.memory.id, c]));
+      const perSide = 6;
+      const maxAdded = 16;
+      const aspectQueries = plan.aspects.map((a) => a.raw || a.terms.join(" ")).filter((q) => q.length >= 2);
+      const aspectVectors = aspectQueries.length > 0 ? await this.embedTexts(aspectQueries) : [];
       let added = 0;
-      for (const aspect of aspects.slice(0, 2)) {
-        if (added >= 8) break;
-        const aspectVector = await this.queryVector(aspect);
-        const aspectRanking = rankMemories(aspect, active, request.hybrid ?? "auto", { query: aspectVector, byMemory });
-        for (const r of aspectRanking.ordered.slice(0, 8)) {
+      for (let ai = 0; ai < aspectQueries.length && added < maxAdded; ai++) {
+        const aspectQ = aspectQueries[ai] as string;
+        const aspectVec = aspectVectors[ai] as Float64Array;
+        const aspectRanking = rankMemories(aspectQ, active, request.hybrid ?? "auto", { query: aspectVec, byMemory });
+        let sideAdded = 0;
+        for (const r of aspectRanking.ordered.slice(0, perSide)) {
+          if (r.bm25 <= 0 && r.vector < 0.25) continue;
+          const existing = candidateMap.get(r.memory.id);
+          if (existing) {
+            existing.score = round(Math.max(existing.score, r.score * 0.92), 4);
+            continue;
+          }
           if (seenIds.has(r.memory.id)) continue;
           seenIds.add(r.memory.id);
-          candidates.push({ memory: r.memory, score: round(r.score * 0.9, 4), bm25: r.bm25, vector: r.vector, rank: candidates.length + 1 });
+          const item = { memory: r.memory, score: round(r.score * 0.92, 4), bm25: r.bm25, vector: r.vector, rank: candidates.length + 1 };
+          candidates.push(item);
+          candidateMap.set(r.memory.id, item);
           added++;
-          if (added >= 8) break;
+          sideAdded++;
+          if (sideAdded >= perSide || added >= maxAdded) break;
         }
       }
     }
+
+    // Re-sort candidates and reassign sequential ranks after fusion.
+    candidates.sort((a, b) => b.score - a.score || b.bm25 - a.bm25 || a.memory.id.localeCompare(b.memory.id));
+    candidates.forEach((c, i) => { c.rank = i + 1; });
 
     const pinned = active.filter((m) => m.metadata.pin === true);
     const recent = [...active].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 20);
     const suppressed = this.suppressionMap(scope);
     this.packCounter += 1;
     const reqId = requestId(`${now}|${request.query}|${request.budgetTokens}|${this.packCounter}`);
+    const useChronological = request.placement === undefined && plan.needsChronology;
 
     const packed = packContext({
       requestId: reqId,
@@ -1330,7 +1433,7 @@ export class LumindClient {
       pinned,
       recent,
       sections: request.sections ?? defaultSections(),
-      placement: request.placement ?? "sandwich",
+      placement: request.placement ?? (useChronological ? "relevance" : "sandwich"),
       suppressed,
       retrieval: {
         method: ranking.method,
@@ -1349,6 +1452,7 @@ export class LumindClient {
       tokenizer: this.tokenizer,
       vectors: byMemory,
       embedding: this.embeddingInfo(),
+      chronological: useChronological,
     });
 
     this.db
@@ -1376,84 +1480,37 @@ export class LumindClient {
     return packed;
   }
 
-  private extractPackAspects(query: string): string[] {
-    const out: string[] = [];
-    for (const m of query.matchAll(/'([^']+)'|"([^"]+)"/g)) {
-      const s = (m[1] || m[2] || "").trim();
-      if (s.length > 2) out.push(s);
-    }
-    const parts = query
-      .split(/\b(?:before|after|between|and|or|vs\.?|versus|compared to|than)\b/i)
-      .map((s) => s.trim())
-      .filter((s) => s.length > 4);
-    if (parts.length >= 2) for (const p of parts) out.push(p);
-    const named = query.match(/\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?|[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,}){0,2}|\d{1,2}[\/-]\d{1,2}(?:[\/-]\d{2,4})?)\b/g) ?? [];
-    for (const n of named) out.push(n.trim());
-    const ql = query.toLowerCase().trim();
-    const seen = new Set<string>();
-    return out
-      .map((s) => s.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, "").replace(/\s+/g, " ").trim())
-      .filter((s) => {
-        const key = s.toLowerCase();
-        if (seen.has(key) || key.length < 3 || key === ql) return false;
-        if (/^(how many|how long|when did|what was|which|who did|did i|where|what|when|how)\b/.test(key)) return false;
-        seen.add(key);
-        return true;
-      })
-      .slice(0, 4);
-  }
-
-  private normalizeRelativeDate(phrase: string, refIso?: string | null): string | null {
-    if (!refIso) return null;
-    const ref = new Date(refIso);
-    if (Number.isNaN(ref.getTime())) return null;
-    const p = phrase.toLowerCase().trim();
-    const day = 24*60*60*1000;
-    const set = (d: Date) => d.toISOString().slice(0,10);
-    if (p === "yesterday") return set(new Date(ref.getTime() - day));
-    if (p === "today") return set(ref);
-    if (p === "tomorrow") return set(new Date(ref.getTime() + day));
-    if (p === "last week") return set(new Date(ref.getTime() - 7*day));
-    if (p === "last month") return set(new Date(ref.getTime() - 30*day));
-    if (p === "last year") return set(new Date(ref.getTime() - 365*day));
-    const m = p.match(/\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(day|days|week|weeks|month|months|year|years)\s+ago\b/);
-    if (m) {
-      const nMap: Record<string, number> = {one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10};
-      const n = nMap[m[1]] ?? Number(m[1]);
-      if (Number.isFinite(n)) {
-        const unit = m[2].startsWith("day") ? 1 : m[2].startsWith("week") ? 7 : m[2].startsWith("month") ? 30 : 365;
-        return set(new Date(ref.getTime() - n*unit*day));
-      }
-    }
-    return null;
-  }
-
-  private extractSignals(text: string, refIso?: string | null): { dates: string[]; numbers: string[]; entities: string[]; timePhrases: string[]; durations: string[]; normalizedDates: string[] } {
-    const dates = [...new Set((text.match(/\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}[\/-]\d{1,2}(?:[\/-]\d{2,4})?|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2}(?:,\s*\d{4})?|\d{1,2}\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\s+\d{4})?)\b/gi) ?? []).map(s => s.trim()))].slice(0, 12);
-    const numbers = [...new Set((text.match(/\b\d+(?:[.,]\d+)?\b/g) ?? []).filter(n => n.length <= 8))].slice(0, 16);
-    const entities = [...new Set((text.match(/\b[A-Z][a-zA-Z0-9']+(?:\s+[A-Z][a-zA-Z0-9']+){0,3}\b/g) ?? []).map(s => s.trim()).filter(s => s.length >= 3 && !/^(I|The|A|An|And|But|Or|If|Then|When|My|We|You|It|This|That|On|In|At|For|To|Of|After|Before|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|April|May|June|July|August|September|October|November|December)\b/.test(s)))].slice(0, 12);
-    const timePhrases = [...new Set((text.match(/\b(?:last\s+(?:week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|yesterday|today|tomorrow|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:day|days|week|weeks|month|months|year|years)\s+ago|this\s+(?:week|month|year))\b/gi) ?? []).map(s=>s.trim().toLowerCase()))].slice(0, 12);
-    const durations = [...new Set((text.match(/\b\d+\s+(?:day|days|week|weeks|month|months|year|years)(?:\s+(?:and\s+)?\d+\s+(?:day|days|week|weeks|month|months|year|years))?\b/gi) ?? []).map(s=>s.trim().toLowerCase()))].slice(0, 12);
-    const normalizedDates = [...new Set(timePhrases.map(tp => this.normalizeRelativeDate(tp, refIso)).filter((v): v is string => Boolean(v)))].slice(0, 12);
-    return { dates, numbers, entities, timePhrases, durations, normalizedDates };
-  }
-
   // Contradiction suppression is a read-time decision: both memories stay
   // active in the ledger; the packer just prefers the newer one in context.
   private suppressionMap(scope?: Scope): Map<string, { byId: string; reason: string }> {
     const out = new Map<string, { byId: string; reason: string }>();
     const edges = this.db
-      .prepare("SELECT from_memory, to_memory, reason FROM memory_edges WHERE relation = 'contradicts'")
-      .all() as { from_memory: string; to_memory: string; reason: string | null }[];
+      .prepare(
+        `SELECT e.from_memory, e.to_memory, e.reason,
+                f.scope_json AS from_scope, f.created_at AS from_created,
+                t.scope_json AS to_scope, t.created_at AS to_created
+         FROM memory_edges e
+         JOIN memories f ON f.id = e.from_memory AND f.status = 'active'
+         JOIN memories t ON t.id = e.to_memory AND t.status = 'active'
+         WHERE e.relation = 'contradicts'`,
+      )
+      .all() as {
+        from_memory: string;
+        to_memory: string;
+        reason: string | null;
+        from_scope: string;
+        from_created: string;
+        to_scope: string;
+        to_created: string;
+      }[];
     for (const edge of edges) {
-      const from = this.getMemory(edge.from_memory);
-      const to = this.getMemory(edge.to_memory);
-      if (!from || !to) continue;
-      if (from.status !== "active" || to.status !== "active") continue;
-      if (!scopeMatches(from.scope, scope) || !scopeMatches(to.scope, scope)) continue;
-      const newer = Date.parse(from.createdAt) >= Date.parse(to.createdAt) ? from : to;
-      const older = newer.id === from.id ? to : from;
-      out.set(older.id, { byId: newer.id, reason: edge.reason ?? "heuristic contradiction" });
+      const fromScope = fromJson<Scope>(edge.from_scope, {});
+      const toScope = fromJson<Scope>(edge.to_scope, {});
+      if (!scopeMatches(fromScope, scope) || !scopeMatches(toScope, scope)) continue;
+      const fromNewer = Date.parse(edge.from_created) >= Date.parse(edge.to_created);
+      const newerId = fromNewer ? edge.from_memory : edge.to_memory;
+      const olderId = fromNewer ? edge.to_memory : edge.from_memory;
+      out.set(olderId, { byId: newerId, reason: edge.reason ?? "heuristic contradiction" });
     }
     return out;
   }

@@ -78,3 +78,13 @@ test("contradiction: catches common value-slot updates (review-only heuristic)",
   const aspect = checkContradiction("Meeting is on Monday.", "Meeting is with Alice.");
   assert.equal(aspect.candidate, false);
 });
+
+test("contradiction: long conversational chunks with numbered lists are not falsely suppressed", () => {
+  const a = "Here are 5 tips for your garden and starting seeds indoors: 1. Start tomato seeds in warm soil 6 weeks before frost. 2. Keep soil moist under grow lights for 14 hours. 3. Thin seedlings when they reach 3 inches tall. 4. Harden off plants for 7 days outside. 5. Transplant into beds.";
+  const b = "Here are 5 tips for your garden and starting flowers indoors: 1. Start marigold seeds in trays 4 weeks before frost. 2. Water gently under bright lights for 12 hours. 3. Space seedlings 2 inches apart. 4. Wait until temperatures stay above 50 degrees. 5. Transplant into sunny borders.";
+  const r = checkContradiction(a, b);
+  assert.equal(r.candidate, false, `unexpected false positive: ${r.reason}`);
+
+  const distinctEvents = checkContradiction("I planted tomatoes on May 1.", "I planted marigolds on May 10.");
+  assert.equal(distinctEvents.candidate, false, `distinct events falsely flagged: ${distinctEvents.reason}`);
+});
