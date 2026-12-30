@@ -1311,11 +1311,23 @@ export class LumindClient {
       })
       .filter((c): c is NonNullable<typeof c> => c !== null);
 
-    // P4 + multi-aspect retrieval fusion (bounded, stopword-free, zero N+1).
+    // Multi-route fact/entity/temporal retrieval fusion (intent-routed,
+    // distractor-resistant, strictly capped per route, zero N+1).
     const plan = planQuery(request.query);
     const activeById = new Map(active.map((m) => [m.id, m]));
+    const isLargePool = active.length >= 60;
+    const GENERIC_FACT_TERMS = new Set([
+      "new", "old", "good", "bad", "great", "best", "nice", "big", "small",
+      "work", "working", "help", "find", "look", "looking", "need", "needs",
+      "want", "wants", "try", "trying", "use", "used", "using", "kind", "type",
+      "recent", "recently", "past", "ago", "many", "much", "different", "sure",
+      "think", "thinking", "know", "like", "liked", "lot", "way", "ways",
+      "thing", "things", "give", "gave", "tell", "told", "show", "make", "made",
+    ]);
     try {
-      const factTerms = plan.coreTerms.filter((t) => t.length >= 3).slice(0, 8);
+      const factTerms = plan.coreTerms
+        .filter((t) => t.length >= 3 && !GENERIC_FACT_TERMS.has(t))
+        .slice(0, 8);
       if (factTerms.length > 0) {
         if (candidates.length > 0) {
           const ids = candidates.map((c) => c.memory.id);
@@ -1339,9 +1351,20 @@ export class LumindClient {
             if (!vals || vals.length === 0) continue;
             let hits = 0;
             for (const qt of factTerms) if (vals.some((v) => v.includes(qt))) hits++;
-            if (hits > 0) c.score = round(c.score + Math.min(0.08, hits * 0.02), 4);
+            if (hits > 0) c.score = round(c.score + Math.min(0.08, hits * 0.025), 4);
           }
         }
+
+        // Intent-scoped fact kinds: target the most discriminative table slice per query intent.
+        const factKinds =
+          plan.intent === "temporal_diff" || plan.intent === "temporal_order" || plan.intent === "temporal_when"
+            ? ["entity", "attribute", "date", "date_normalized", "duration"]
+            : plan.wantsCount
+              ? ["entity", "attribute", "duration", "number"]
+              : ["entity", "attribute"];
+        const kindPh = factKinds.map(() => "?").join(",");
+        const minDistinctHits = 1;
+        const routeLimit = isLargePool ? 8 : 12;
 
         const { clauses, params } = this.scopeWhere(scope);
         const scopeSql = clauses.length ? clauses.map((cl) => `m.${cl}`).join(" AND ") : "1=1";
@@ -1353,30 +1376,33 @@ export class LumindClient {
              FROM memory_facts f
              JOIN memories m ON m.id = f.memory_id
              WHERE f.invalid_at IS NULL
-               AND f.kind IN ('entity', 'attribute', 'date', 'date_normalized', 'duration')
+               AND f.kind IN (${kindPh})
                AND (${factConds})
                AND m.status = 'active'
                AND (${scopeSql})
              GROUP BY f.memory_id
+             HAVING COUNT(*) >= ?
              ORDER BY hit_count DESC
-             LIMIT 12`,
+             LIMIT ${routeLimit}`,
           )
-          .all(...likeParams, ...params) as { id: string; hit_count: number | bigint }[];
+          .all(...factKinds, ...likeParams, ...params, minDistinctHits) as { id: string; hit_count: number | bigint }[];
 
         const seenIds = new Set(candidates.map((c) => c.memory.id));
         const maxHits = Math.max(1, ...factCandidates.map((r) => Number(r.hit_count)));
+        const missingMems: Memory[] = [];
         for (const row of factCandidates) {
           const id = String(row.id);
           if (seenIds.has(id)) continue;
           const mem = activeById.get(id) ?? this.getMemory(id);
           if (!mem || mem.status !== "active" || !scopeMatches(mem.scope, scope)) continue;
-          if (!byMemory.has(mem.id)) {
-            const [vector] = await this.embedTexts([mem.content]);
-            byMemory.set(mem.id, vector as Float64Array);
-          }
+          if (!byMemory.has(mem.id)) missingMems.push(mem);
           const normHit = Number(row.hit_count) / maxHits;
           candidates.push({ memory: mem, score: round(0.25 + 0.25 * normHit, 4), bm25: 0, vector: 0, rank: candidates.length + 1 });
           seenIds.add(id);
+        }
+        if (missingMems.length > 0) {
+          const vecs = await this.embedTexts(missingMems.map((m) => m.content));
+          missingMems.forEach((m, idx) => byMemory.set(m.id, vecs[idx] as Float64Array));
         }
       }
     } catch { /* best-effort */ }
@@ -1385,8 +1411,8 @@ export class LumindClient {
     if (plan.needsCoverage && plan.aspects.length >= 2 && active.length > 0) {
       const seenIds = new Set(candidates.map((c) => c.memory.id));
       const candidateMap = new Map(candidates.map((c) => [c.memory.id, c]));
-      const perSide = 6;
-      const maxAdded = 16;
+      const perSide = isLargePool ? 4 : 6;
+      const maxAdded = isLargePool ? 12 : 16;
       const aspectQueries = plan.aspects.map((a) => a.raw || a.terms.join(" ")).filter((q) => q.length >= 2);
       const aspectVectors = aspectQueries.length > 0 ? await this.embedTexts(aspectQueries) : [];
       let added = 0;
@@ -1414,16 +1440,65 @@ export class LumindClient {
       }
     }
 
+    // Multi-route recall guarantees for large distractor pools (>= 60 memories):
+    // RRF alone can bury a top pure-semantic match (e.g. synonym-only preference)
+    // or a top pure-lexical match beneath 40+ mediocre distractors. Reserve
+    // strictly capped top hits from each individual route so no strong signal is
+    // starved before packing.
+    if (isLargePool && ranking.ordered.length > k) {
+      const seenRouteIds = new Set(candidates.map((c) => c.memory.id));
+      const topByVector = [...ranking.ordered]
+        .filter((r) => r.vector >= 0.35)
+        .sort((a, b) => b.vector - a.vector)
+        .slice(0, 12);
+      const topByBm25 = [...ranking.ordered]
+        .filter((r) => r.bm25 > 0)
+        .sort((a, b) => b.bm25 - a.bm25)
+        .slice(0, 12);
+      for (const r of [...topByVector, ...topByBm25]) {
+        if (seenRouteIds.has(r.memory.id)) continue;
+        seenRouteIds.add(r.memory.id);
+        candidates.push({
+          memory: r.memory,
+          score: round(Math.max(r.score, r.vector * 0.9), 4),
+          bm25: r.bm25,
+          vector: r.vector,
+          rank: candidates.length + 1,
+        });
+      }
+    }
+
     // Re-sort candidates and reassign sequential ranks after fusion.
     candidates.sort((a, b) => b.score - a.score || b.bm25 - a.bm25 || a.memory.id.localeCompare(b.memory.id));
     candidates.forEach((c, i) => { c.rank = i + 1; });
 
     const pinned = active.filter((m) => m.metadata.pin === true);
-    const recent = [...active].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 20);
+    // In large distractor pools (>= 60 active memories), letting 20% of the
+    // budget go to unrelated last-ingested memories destroys recall. Scope
+    // default `recent` to candidates that have actual query relevance while
+    // keeping explicit custom sections 100% untouched.
+    const recent = request.sections === undefined && isLargePool
+      ? candidates
+          .filter((c) => c.bm25 > 0 || c.vector >= 0.22)
+          .map((c) => c.memory)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          .slice(0, 20)
+      : [...active].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 20);
     const suppressed = this.suppressionMap(scope);
     this.packCounter += 1;
     const reqId = requestId(`${now}|${request.query}|${request.budgetTokens}|${this.packCounter}`);
     const useChronological = request.placement === undefined && plan.needsChronology;
+
+    // On large pools with default sections, shift unused `recent` share into `relevant`.
+    const effectiveSections = request.sections ?? (
+      isLargePool
+        ? [
+            { name: "pinned", share: 0.05, filter: { pinned: true } },
+            { name: "relevant", share: 0.9 },
+            { name: "recent", share: 0.05 },
+          ]
+        : defaultSections()
+    );
 
     const packed = packContext({
       requestId: reqId,
@@ -1432,7 +1507,7 @@ export class LumindClient {
       candidates,
       pinned,
       recent,
-      sections: request.sections ?? defaultSections(),
+      sections: effectiveSections,
       placement: request.placement ?? (useChronological ? "relevance" : "sandwich"),
       suppressed,
       retrieval: {
@@ -1454,6 +1529,7 @@ export class LumindClient {
       embedding: this.embeddingInfo(),
       chronological: useChronological,
       includeKeyFacts: request.placement === undefined && request.budgetTokens >= 400,
+      answerStyle: request.answerStyle,
     });
 
     this.db
