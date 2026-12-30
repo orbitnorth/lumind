@@ -328,13 +328,13 @@ export function extractAttributeFacts(text: string): ExtractedAttributeFact[] {
     }
 
     // Pattern 3: "I live in / moved to <Place>"
-    const locMatch = sent.match(/\bi\s+(?:live in|moved to|relocated to|am based in|am living in)\s+([A-Z][a-zA-Z .'-]{2,40})/);
+    const locMatch = sent.match(/\b[Ii]\s+(?:live in|moved to|relocated to|am based in|am living in)\s+([A-Z][a-zA-Z .'-]{2,40})/);
     if (locMatch) {
       push("user", "lives_in", locMatch[1]!, sent, 0.82);
     }
 
     // Pattern 4: "I work at / joined <Org>"
-    const workMatch = sent.match(/\bi\s+(?:currently\s+)?(?:work at|work for|am working at|joined)\s+([A-Z][a-zA-Z0-9 .&'-]{2,40})/);
+    const workMatch = sent.match(/\b[Ii]\s+(?:currently\s+)?(?:work at|work for|am working at|joined)\s+([A-Z][a-zA-Z0-9 .&'-]{2,40})/);
     if (workMatch) {
       push("user", "works_at", workMatch[1]!, sent, 0.75);
     }
