@@ -418,6 +418,8 @@ export function planQuery(query: string): QueryPlan {
   const isWhen = /\b(?:when|what date|what time|how many months ago|how many days ago|how many weeks ago|how many years ago|how long ago)\b/.test(ql);
   const isCount = /\b(?:how many|how much|total|number of|count)\b/.test(ql) && !isDiff && !isWhen;
   const isComparison = isOrder || isDiff || /\b(?:vs\.?|versus|compared to|between .+ and|\bor\b)\b/.test(ql);
+  const isStateUpdate = /\b(?:current|currently|latest|most recent|recent|now|update|updated|moved|move|personal best|best time|pre-approved|new address|new job|still)\b/.test(ql)
+    || /\bwhat (?:is|was) my\b/.test(ql);
 
   let intent: QueryIntent = "factual";
   if (isDiff) intent = "temporal_diff";
@@ -426,10 +428,10 @@ export function planQuery(query: string): QueryPlan {
   else if (isCount) intent = "count";
   else if (isComparison) intent = "comparison";
 
-  const wantsTime = isDiff || isOrder || isWhen || /\b(?:before|after|first|last|ago|date|january|february|march|april|may|june|july|august|september|october|november|december|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/.test(ql);
+  const wantsTime = isDiff || isOrder || isWhen || isStateUpdate || /\b(?:before|after|first|last|ago|date|january|february|march|april|may|june|july|august|september|october|november|december|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/.test(ql);
   const wantsCount = isCount || /\bhow many\b/.test(ql);
   const wantsComparison = isComparison;
-  const needsChronology = isOrder || isDiff || isWhen;
+  const needsChronology = isOrder || isDiff || isWhen || isStateUpdate;
 
   const aspects: QueryAspect[] = [];
   const seenKey = new Set<string>();

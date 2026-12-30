@@ -275,9 +275,27 @@ export function packContext(input: PackInput): PackedContext {
 
   const combinedScoreOf = (c: PackCandidate): number => c.score + (termBonusById.get(c.memory.id) ?? 0);
 
-  // Greedy MMR + aspect-coverage ordering (bounded window, cached vectors).
+  // Estimate memory token length cheaply (chars / 4) for knapsack density bias
+  // so concise high-signal facts are not starved by verbose filler essays.
+  const estTokensOf = (m: Memory): number => Math.max(8, Math.ceil(m.content.length / 4));
+  const sessionKeyOf = (m: Memory): string | null => {
+    const p = m.metadata?.chunkParent;
+    if (typeof p === "string" && p.length > 0) return p;
+    if (typeof m.metadata?.passage === "number" || typeof m.metadata?.passage === "string") {
+      return `p:${String(m.metadata.passage)}`;
+    }
+    return null;
+  };
+  const isChatTurn = (m: Memory): boolean =>
+    m.metadata?.role === "user" || m.metadata?.role === "assistant" || m.metadata?.role === "tool";
+
+  // Greedy MMR + aspect-coverage + session-diversity + knapsack-density ordering.
   const candidateVectors = input.candidates.map((c) => vectorFor(c.memory));
   const combinedScores = input.candidates.map((c) => combinedScoreOf(c));
+  const estTokensList = input.candidates.map((c) => estTokensOf(c.memory));
+  const sessionKeys = input.candidates.map((c) => sessionKeyOf(c.memory));
+  const hasMultipleSessions = new Set(sessionKeys.filter((k): k is string => k !== null)).size > 1;
+  const pickedPerSession = new Map<string, number>();
   const usedIdx = new Uint8Array(input.candidates.length);
   const ordered: PackCandidate[] = [];
   const orderedVecs: Float64Array[] = [];
@@ -309,7 +327,17 @@ export function packContext(input: PackInput): PackedContext {
           }
         }
       }
-      const val = rel - 0.18 * maxSim + covBonus;
+      // Mild knapsack density preference: only rewards concise items that already
+      // have meaningful relevance, so short irrelevant noise never gets promoted.
+      const densityBonus = rel > 0.25 ? 0.12 * (1 - Math.min(1, (estTokensList[i] as number) / 420)) : 0;
+      // Diminishing returns per session/passage so multi-session evidence spans
+      // all relevant sessions instead of exhausting the budget inside session 0.
+      const sk = sessionKeys[i];
+      const sessionPenalty =
+        hasMultipleSessions && sk !== null
+          ? Math.min(0.18, (pickedPerSession.get(sk) ?? 0) * 0.06)
+          : 0;
+      const val = rel + densityBonus - 0.18 * maxSim - sessionPenalty + covBonus;
       if (val > bestVal) {
         bestVal = val;
         bestIdx = i;
@@ -320,6 +348,8 @@ export function packContext(input: PackInput): PackedContext {
     const picked = input.candidates[bestIdx] as PackCandidate;
     ordered.push(picked);
     orderedVecs.push(candidateVectors[bestIdx] as Float64Array);
+    const psk = sessionKeys[bestIdx];
+    if (psk !== null) pickedPerSession.set(psk, (pickedPerSession.get(psk) ?? 0) + 1);
     if (aspects.length > 1) {
       const lower = searchTextFor(picked.memory);
       for (let ai = 0; ai < aspects.length; ai++) {
@@ -585,27 +615,39 @@ export function packContext(input: PackInput): PackedContext {
     }
   }
 
-  // 1b. Neighbor expansion: when a selected chunk has chunk metadata, pull adjacent chunks
-  //     (only from candidates or pool, prioritizing siblings with query term overlap).
+  // 1b. Neighbor expansion:
+  // - For split documents (no chat role), expand adjacent chunks immediately.
+  // - For chat turns (metadata.role present), only expand SHORT adjacent turns
+  //   (<= 120 est tokens, e.g. a quick Q/A pair like "Which city?" -> "Chicago.")
+  //   so verbose 450-token filler essays never crowd out evidence from other sessions.
   const selectedSnapshot = [...selected];
-  for (const s of selectedSnapshot) {
-    if (usedApprox >= budget) break;
-    const parent = typeof s.memory.metadata?.chunkParent === "string" ? (s.memory.metadata.chunkParent as string) : null;
-    const idx = typeof s.memory.metadata?.chunkIndex === "number" ? (s.memory.metadata.chunkIndex as number) : null;
-    if (!parent || idx === null) continue;
-    const neighbors = [...pool.values()]
-      .filter((m) => {
-        if (seen.has(m.id)) return false;
-        const p = typeof m.metadata?.chunkParent === "string" ? (m.metadata.chunkParent as string) : null;
-        const i = typeof m.metadata?.chunkIndex === "number" ? (m.metadata.chunkIndex as number) : null;
-        return p === parent && i !== null && Math.abs(i - idx) === 1;
-      })
-      .sort((a, b) => (scoreOf(b.id) - scoreOf(a.id)) || (Math.abs(((a.metadata?.chunkIndex as number) ?? 0) - idx) - Math.abs(((b.metadata?.chunkIndex as number) ?? 0) - idx)));
-    for (const n of neighbors) {
+  const expandNeighbors = (itemsToExpand: Selected[], shortChatOnly: boolean): void => {
+    for (const s of itemsToExpand) {
       if (usedApprox >= budget) break;
-      trySelect(n, s.section, null, `neighbor: adjacent to ${s.memory.id} (chunk ${String(n.metadata?.chunkIndex)})`);
+      const parent = typeof s.memory.metadata?.chunkParent === "string" ? (s.memory.metadata.chunkParent as string) : null;
+      const idx = typeof s.memory.metadata?.chunkIndex === "number" ? (s.memory.metadata.chunkIndex as number) : null;
+      if (!parent || idx === null) continue;
+      const chatParent = isChatTurn(s.memory);
+      if (shortChatOnly && !chatParent) continue;
+      if (!shortChatOnly && chatParent) continue;
+      const neighbors = [...pool.values()]
+        .filter((m) => {
+          if (seen.has(m.id)) return false;
+          const p = typeof m.metadata?.chunkParent === "string" ? (m.metadata.chunkParent as string) : null;
+          const i = typeof m.metadata?.chunkIndex === "number" ? (m.metadata.chunkIndex as number) : null;
+          if (p !== parent || i === null || Math.abs(i - idx) !== 1) return false;
+          if (shortChatOnly && estTokensOf(m) > 120 && scoreOf(m.id) < 0.35) return false;
+          return true;
+        })
+        .sort((a, b) => (scoreOf(b.id) - scoreOf(a.id)) || (Math.abs(((a.metadata?.chunkIndex as number) ?? 0) - idx) - Math.abs(((b.metadata?.chunkIndex as number) ?? 0) - idx)));
+      for (const n of neighbors) {
+        if (usedApprox >= budget) break;
+        trySelect(n, s.section, null, `neighbor: adjacent to ${s.memory.id} (chunk ${String(n.metadata?.chunkIndex)})`);
+      }
     }
-  }
+  };
+  expandNeighbors(selectedSnapshot, false); // split documents first
+  expandNeighbors(selectedSnapshot, true);  // compact chat turn pairs next
 
   // 2. Leftover goes to relevance order (E5's quotaPack does the same).
   const fillStart = usedApprox;
@@ -628,24 +670,34 @@ export function packContext(input: PackInput): PackedContext {
   //    until the emitted context fits the budget strictly.
   let arranged: Selected[];
   if (input.chronological && input.placement === "relevance") {
-    // Timeline order for temporal queries: pinned stay first, evidence sorted oldest->newest.
+    // Timeline order for temporal and state-update queries:
+    // 1. Pinned items first.
+    // 2. Primary evidence (direct query-term hits, protected coverage sides, or
+    //    top-8 hybrid candidates) sorted oldest -> newest so updates cleanly
+    //    follow stale values without unrelated filler interleaved between them.
+    // 3. Lower-signal supporting context (still kept for vector/synonym recall).
     const pinnedItems = selected.filter((s) => s.section === "pinned");
-    const rest = selected
-      .filter((s) => s.section !== "pinned")
-      .sort((a, b) => {
-        const ta = sortTimestampOf(a.memory);
-        const tb = sortTimestampOf(b.memory);
-        if (ta !== tb) return ta - tb;
-        const pa = typeof a.memory.metadata?.chunkParent === "string" ? (a.memory.metadata.chunkParent as string) : "";
-        const pb = typeof b.memory.metadata?.chunkParent === "string" ? (b.memory.metadata.chunkParent as string) : "";
-        if (pa && pb && pa === pb) {
-          const ia = typeof a.memory.metadata?.chunkIndex === "number" ? (a.memory.metadata.chunkIndex as number) : 0;
-          const ib = typeof b.memory.metadata?.chunkIndex === "number" ? (b.memory.metadata.chunkIndex as number) : 0;
-          return ia - ib;
-        }
-        return a.rank - b.rank || a.memory.id.localeCompare(b.memory.id);
-      });
-    arranged = [...pinnedItems, ...rest];
+    const nonPinned = selected.filter((s) => s.section !== "pinned");
+    const isPrimary = (s: Selected): boolean =>
+      s.protectedCoverage ||
+      (termBonusById.get(s.memory.id) ?? 0) > 0 ||
+      s.rank <= 6;
+    const chronoSort = (a: Selected, b: Selected): number => {
+      const ta = sortTimestampOf(a.memory);
+      const tb = sortTimestampOf(b.memory);
+      if (ta !== tb) return ta - tb;
+      const pa = typeof a.memory.metadata?.chunkParent === "string" ? (a.memory.metadata.chunkParent as string) : "";
+      const pb = typeof b.memory.metadata?.chunkParent === "string" ? (b.memory.metadata.chunkParent as string) : "";
+      if (pa && pb && pa === pb) {
+        const ia = typeof a.memory.metadata?.chunkIndex === "number" ? (a.memory.metadata.chunkIndex as number) : 0;
+        const ib = typeof b.memory.metadata?.chunkIndex === "number" ? (b.memory.metadata.chunkIndex as number) : 0;
+        return ia - ib;
+      }
+      return a.rank - b.rank || a.memory.id.localeCompare(b.memory.id);
+    };
+    const primary = nonPinned.filter(isPrimary).sort(chronoSort);
+    const supporting = nonPinned.filter((s) => !isPrimary(s)).sort(chronoSort);
+    arranged = [...pinnedItems, ...primary, ...supporting];
   } else {
     arranged = arrange(selected, input.placement);
     // Keep chunk siblings adjacent in order for coherence (only when parent matches).
@@ -664,14 +716,31 @@ export function packContext(input: PackInput): PackedContext {
     }
   }
 
-  const render = (items: Selected[]): string =>
-    items
-      .map((s, i) =>
-        s.line.startsWith("[")
-          ? s.line.replace(/^\[([^\]]+)\]/, `[E${i + 1}|$1]`)
-          : `[E${i + 1}] ${s.line}`,
-      )
-      .join("\n");
+  const render = (items: Selected[]): string => {
+    const useChronoHeader = Boolean(input.chronological && input.placement === "relevance");
+    const isPrimaryItem = (s: Selected): boolean =>
+      s.protectedCoverage || (termBonusById.get(s.memory.id) ?? 0) > 0 || s.rank <= 6;
+    const linesOut: string[] = [];
+    let primaryHeaderAdded = false;
+    let supportHeaderAdded = false;
+    items.forEach((s, i) => {
+      if (useChronoHeader && s.section !== "pinned") {
+        const primary = isPrimaryItem(s);
+        if (primary && !primaryHeaderAdded) {
+          linesOut.push("## Primary Evidence (chronological, oldest to newest)");
+          primaryHeaderAdded = true;
+        } else if (!primary && !supportHeaderAdded) {
+          linesOut.push("## Additional Context");
+          supportHeaderAdded = true;
+        }
+      }
+      const line = s.line.startsWith("[")
+        ? s.line.replace(/^\[([^\]]+)\]/, `[E${i + 1}|$1]`)
+        : `[E${i + 1}] ${s.line}`;
+      linesOut.push(line);
+    });
+    return linesOut.join("\n");
+  };
 
   let context = render(arranged);
   let tokens = tokenizer.count(context);
