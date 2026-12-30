@@ -1213,9 +1213,26 @@ export class LumindClient {
       })
       .filter((c): c is NonNullable<typeof c> => c !== null);
 
-    // NOTE: per-aspect recall union was tested but regressed/noisy on small
-    // benchmarks (added candidates not reliably selected; can displace evidence).
-    // Keep aspect extraction helper for future coverage-aware integration.
+    // Narrow aspect recall union: only for explicit comparison ("X or Y"/"vs"/"which first")
+    // to recover missing sides. Capped tightly to avoid noise.
+    const isComparison = /\b(which\s+.+\s+(?:first|last|earlier|later)|\b(?:or|vs\.?|versus)\b.+\b(?:first|last|before|after)\b)/i.test(request.query);
+    const aspects = isComparison ? this.extractPackAspects(request.query) : [];
+    if (isComparison && aspects.length >= 2 && candidates.length > 0) {
+      const seenIds = new Set(candidates.map((c) => c.memory.id));
+      let added = 0;
+      for (const aspect of aspects.slice(0, 2)) {
+        if (added >= 8) break;
+        const aspectVector = await this.queryVector(aspect);
+        const aspectRanking = rankMemories(aspect, active, request.hybrid ?? "auto", { query: aspectVector, byMemory });
+        for (const r of aspectRanking.ordered.slice(0, 8)) {
+          if (seenIds.has(r.memory.id)) continue;
+          seenIds.add(r.memory.id);
+          candidates.push({ memory: r.memory, score: round(r.score * 0.9, 4), bm25: r.bm25, vector: r.vector, rank: candidates.length + 1 });
+          added++;
+          if (added >= 8) break;
+        }
+      }
+    }
 
     const pinned = active.filter((m) => m.metadata.pin === true);
     const recent = [...active].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 20);
