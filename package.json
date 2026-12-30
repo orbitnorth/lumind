@@ -16,6 +16,8 @@
     "exp:packing": "node experiments/e5-context-packing.ts",
     "exp:cost": "node experiments/e6-cost-breakeven.ts",
     "eval": "node evals/run.ts",
+    "eval:guardrail": "node evals/guardrail.ts --baseline evals/baselines/oracle-guardrail.json",
+    "eval:haystack": "node evals/build-haystack.ts",
     "test": "node --env-file=tests/test.env --test \"tests/**/*.test.ts\"",
     "build": "pnpm --filter ./packages/sdk build",
     "example:support": "node examples/support-agent/index.ts",

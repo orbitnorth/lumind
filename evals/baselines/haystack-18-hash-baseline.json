@@ -1,0 +1,59 @@
+{
+  "generatedAt": "2026-12-30T16:40:51.750Z",
+  "data": "evals/data/longmemeval_haystack_30.json",
+  "embedding": "hash",
+  "budget": 4000,
+  "cases": 18,
+  "totalTurns": 37,
+  "inPack": 27,
+  "inPackRate": 0.73,
+  "inDigest": 22,
+  "inDigestRate": 0.595,
+  "fullCaseRecall": 12,
+  "meanTokens": 3817,
+  "p95PackMs": 1292.5,
+  "byCategory": {
+    "temporal-reasoning": {
+      "cases": 3,
+      "turns": 6,
+      "inPack": 6,
+      "inDigest": 5,
+      "fullCaseRecall": 3
+    },
+    "multi-session": {
+      "cases": 3,
+      "turns": 12,
+      "inPack": 8,
+      "inDigest": 8,
+      "fullCaseRecall": 1
+    },
+    "knowledge-update": {
+      "cases": 3,
+      "turns": 7,
+      "inPack": 6,
+      "inDigest": 5,
+      "fullCaseRecall": 2
+    },
+    "single-session-preference": {
+      "cases": 3,
+      "turns": 5,
+      "inPack": 1,
+      "inDigest": 1,
+      "fullCaseRecall": 1
+    },
+    "single-session-assistant": {
+      "cases": 3,
+      "turns": 3,
+      "inPack": 3,
+      "inDigest": 0,
+      "fullCaseRecall": 3
+    },
+    "single-session-user": {
+      "cases": 3,
+      "turns": 4,
+      "inPack": 3,
+      "inDigest": 3,
+      "fullCaseRecall": 2
+    }
+  }
+}

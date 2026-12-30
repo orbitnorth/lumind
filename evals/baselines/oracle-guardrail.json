@@ -1,0 +1,59 @@
+{
+  "generatedAt": "2026-12-30T16:34:35.274Z",
+  "data": "evals/data/longmemeval_oracle.json",
+  "embedding": "auto",
+  "budget": 4000,
+  "cases": 30,
+  "totalTurns": 57,
+  "inPack": 57,
+  "inPackRate": 1,
+  "inDigest": 47,
+  "inDigestRate": 0.825,
+  "fullCaseRecall": 30,
+  "meanTokens": 3227,
+  "p95PackMs": 281.1,
+  "byCategory": {
+    "temporal-reasoning": {
+      "cases": 5,
+      "turns": 10,
+      "inPack": 10,
+      "inDigest": 10,
+      "fullCaseRecall": 5
+    },
+    "multi-session": {
+      "cases": 5,
+      "turns": 16,
+      "inPack": 16,
+      "inDigest": 14,
+      "fullCaseRecall": 5
+    },
+    "knowledge-update": {
+      "cases": 5,
+      "turns": 11,
+      "inPack": 11,
+      "inDigest": 11,
+      "fullCaseRecall": 5
+    },
+    "single-session-preference": {
+      "cases": 5,
+      "turns": 9,
+      "inPack": 9,
+      "inDigest": 6,
+      "fullCaseRecall": 5
+    },
+    "single-session-assistant": {
+      "cases": 5,
+      "turns": 5,
+      "inPack": 5,
+      "inDigest": 1,
+      "fullCaseRecall": 5
+    },
+    "single-session-user": {
+      "cases": 5,
+      "turns": 6,
+      "inPack": 6,
+      "inDigest": 5,
+      "fullCaseRecall": 5
+    }
+  }
+}

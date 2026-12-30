@@ -28,7 +28,15 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { contentWords, createLumind, parseReferenceDate, tokenEstimate } from "../packages/sdk/src/index.ts";
+import {
+  answerStyleSystemPrompt,
+  contentWords,
+  createLumind,
+  parseReferenceDate,
+  resolveAnswerStyle,
+  tokenEstimate,
+  type AnswerStyle,
+} from "../packages/sdk/src/index.ts";
 
 type EvalTurn = { role?: string; content: string; date?: string };
 type EvalCase = {
@@ -98,7 +106,7 @@ const FIXTURE_CASES: EvalCase[] = [
   },
 ];
 
-function parseArgs(argv: string[]): { suite: string; systems: SystemName[]; out: string; data?: string; limit?: number; mode: EvalMode; stratified: boolean } {
+function parseArgs(argv: string[]): { suite: string; systems: SystemName[]; out: string; data?: string; limit?: number; mode: EvalMode; stratified: boolean; answerStyle?: AnswerStyle } {
   const flag = (name: string): string | undefined => {
     const i = argv.indexOf(name);
     return i >= 0 ? argv[i + 1] : undefined;
@@ -116,7 +124,10 @@ function parseArgs(argv: string[]): { suite: string; systems: SystemName[]; out:
   const modeRaw = (flag("--mode") ?? process.env.LUMIND_EVAL_MODE ?? "structured").toLowerCase();
   const mode: EvalMode = modeRaw === "legacy" ? "legacy" : "structured";
   const stratified = argv.includes("--stratified") || process.env.LUMIND_EVAL_STRATIFIED === "1";
-  return { suite, systems, out, data: flag("--data"), limit: limit && Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : undefined, mode, stratified };
+  const styleRaw = (flag("--answer-style") ?? process.env.LUMIND_EVAL_ANSWER_STYLE ?? "").toLowerCase();
+  const validStyles = new Set(["auto", "factual", "preference", "counting", "temporal"]);
+  const answerStyle = validStyles.has(styleRaw) ? (styleRaw as AnswerStyle) : undefined;
+  return { suite, systems, out, data: flag("--data"), limit: limit && Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : undefined, mode, stratified, answerStyle };
 }
 
 function flattenContext(value: unknown): string {
@@ -183,10 +194,60 @@ function stratifiedSample(cases: EvalCase[], limit: number): EvalCase[] {
   return out;
 }
 
+function loadLocomoCases(rows: Record<string, unknown>[]): EvalCase[] {
+  const out: EvalCase[] = [];
+  const categoryNames: Record<number, string> = {
+    1: "multi-hop",
+    2: "temporal",
+    3: "open-domain",
+    4: "single-hop",
+    5: "adversarial",
+  };
+  for (let ri = 0; ri < rows.length; ri++) {
+    const row = rows[ri]!;
+    const conv = (row.conversation && typeof row.conversation === "object" ? row.conversation : {}) as Record<string, unknown>;
+    const qaList = Array.isArray(row.qa) ? (row.qa as Record<string, unknown>[]) : [];
+    const sessions: { date?: string; turns: EvalTurn[] }[] = [];
+    const contexts: string[] = [];
+    for (let s = 1; s <= 100; s++) {
+      const key = `session_${s}`;
+      if (!(key in conv) || !Array.isArray(conv[key])) continue;
+      const date = typeof conv[`session_${s}_date_time`] === "string" ? (conv[`session_${s}_date_time`] as string) : undefined;
+      const turns: EvalTurn[] = [];
+      for (const rawTurn of conv[key] as Record<string, unknown>[]) {
+        const speaker = typeof rawTurn.speaker === "string" ? rawTurn.speaker : "user";
+        const text = typeof rawTurn.text === "string" ? rawTurn.text.trim() : "";
+        if (!text) continue;
+        turns.push({ role: "user", content: `${speaker}: ${text}`, date });
+      }
+      if (turns.length > 0) {
+        sessions.push({ date, turns });
+        contexts.push(turns.map((t) => t.content).join("\n"));
+      }
+    }
+    for (let qi = 0; qi < qaList.length; qi++) {
+      const qa = qaList[qi]!;
+      const question = typeof qa.question === "string" ? qa.question : "";
+      const answer = qa.answer !== undefined && qa.answer !== null ? String(qa.answer) : "";
+      if (!question || !answer || contexts.length === 0) continue;
+      const catNum = typeof qa.category === "number" ? qa.category : undefined;
+      out.push({
+        id: `${String(row.sample_id ?? `locomo${ri}`)}_q${qi + 1}`,
+        question,
+        answer,
+        questionType: catNum !== undefined ? (categoryNames[catNum] ?? `cat-${catNum}`) : "unknown",
+        contexts,
+        sessions,
+      });
+    }
+  }
+  return out;
+}
+
 function loadCases(suite: string, data: string | undefined): EvalCase[] {
   if (suite === "fixture") return FIXTURE_CASES;
-  if (suite !== "longmemeval-s" && suite !== "longmemeval-mini" && suite !== "file") {
-    throw new Error(`unknown suite "${suite}" (expected fixture, longmemeval-s, longmemeval-mini or file)`);
+  if (suite !== "longmemeval-s" && suite !== "longmemeval-mini" && suite !== "locomo" && suite !== "file") {
+    throw new Error(`unknown suite "${suite}" (expected fixture, longmemeval-s, longmemeval-mini, locomo or file)`);
   }
   if (!data) {
     throw new Error(
@@ -199,6 +260,11 @@ function loadCases(suite: string, data: string | undefined): EvalCase[] {
   const rows: Record<string, unknown>[] = text.startsWith("[")
     ? (JSON.parse(text) as Record<string, unknown>[])
     : text.split("\n").filter((l) => l.trim().length > 0).map((l) => JSON.parse(l) as Record<string, unknown>);
+  if (suite === "locomo") {
+    const locomo = loadLocomoCases(rows);
+    if (locomo.length === 0) throw new Error(`locomo data file ${data} contains no valid qa cases`);
+    return locomo;
+  }
   const cases: EvalCase[] = rows.map((row, index) => {
     const id = String(row.question_id ?? row.id ?? `q${index + 1}`);
     const question = typeof row.question === "string" ? row.question : "";
@@ -397,11 +463,16 @@ async function withFallback<T>(fn: (config: EvalConfig) => Promise<T>): Promise<
   throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
 }
 
-async function llmAnswer(_config: EvalConfig, question: string, context: string): Promise<string> {
-  const prefMode = process.env.LUMIND_EVAL_PREF_MODE === "1";
-  const systemPrompt = prefMode
-    ? "Answer the question using the provided context. Be concise and factual. Give the specific value/name/number asked for (summing/counting items explicitly when asked). For open-ended recommendation or advice questions, tailor a brief suggestion directly to the user's preferences and history in the context instead of saying unknown. Only say \"unknown\" if the context contains nothing relevant."
-    : "Answer the question using only the provided context. Be concise and factual. Give the specific value/name/number asked for. If the answer is not in context, say \"unknown\".";
+async function llmAnswer(_config: EvalConfig, question: string, context: string, style?: AnswerStyle): Promise<string> {
+  let systemPrompt: string;
+  if (style) {
+    const resolved = resolveAnswerStyle(question, style);
+    systemPrompt = answerStyleSystemPrompt(resolved);
+  } else if (process.env.LUMIND_EVAL_PREF_MODE === "1") {
+    systemPrompt = "Answer the question using the provided context. Be concise and factual. Give the specific value/name/number asked for (summing/counting items explicitly when asked). For open-ended recommendation or advice questions, tailor a brief suggestion directly to the user's preferences and history in the context instead of saying unknown. Only say \"unknown\" if the context contains nothing relevant.";
+  } else {
+    systemPrompt = answerStyleSystemPrompt("factual");
+  }
   return withFallback((config) => callChat(config, [
     { role: "system", content: systemPrompt },
     { role: "user", content: `Context:\n${context}\n\nQuestion: ${question}\nAnswer:` },
@@ -508,7 +579,7 @@ function splitLongText(text: string, maxChars: number): string[] {
   return chunks;
 }
 
-async function runSystem(system: SystemName, evalCase: EvalCase, config: EvalConfig, mode: EvalMode): Promise<AnswerRecord> {
+async function runSystem(system: SystemName, evalCase: EvalCase, config: EvalConfig, mode: EvalMode, answerStyle?: AnswerStyle): Promise<AnswerRecord> {
   // Latency covers only the answering phase (pack/recall + extraction/model), not
   // per-question client setup or ingestion, so systems stay comparable.
   let started = performance.now();
@@ -589,6 +660,7 @@ async function runSystem(system: SystemName, evalCase: EvalCase, config: EvalCon
           budgetTokens: PACK_BUDGET,
           k: 120,
           placement: (process.env.LUMIND_EVAL_PLACEMENT as any) || undefined,
+          answerStyle,
         });
         context = packed.context;
         tokens = packed.tokens;
@@ -611,7 +683,7 @@ async function runSystem(system: SystemName, evalCase: EvalCase, config: EvalCon
     }
   }
   const answer = config.answerer === "openai"
-    ? await llmAnswer(config, effectiveQuestion, context)
+    ? await llmAnswer(config, effectiveQuestion, context, answerStyle)
     : extractiveAnswer(evalCase.question, context);
   const latencyMs = Math.round((performance.now() - started) * 10) / 10;
   const correct = await judgeCorrect(config, evalCase.question, evalCase.answer, answer);
@@ -634,7 +706,7 @@ async function runSystem(system: SystemName, evalCase: EvalCase, config: EvalCon
 }
 
 async function main(): Promise<void> {
-  const { suite, systems, out, data, limit, mode, stratified } = parseArgs(process.argv.slice(2));
+  const { suite, systems, out, data, limit, mode, stratified, answerStyle } = parseArgs(process.argv.slice(2));
   const allCases = loadCases(suite, data);
   const cases = limit ? (stratified ? stratifiedSample(allCases, limit) : allCases.slice(0, limit)) : allCases;
   const config = evalConfig();
@@ -650,7 +722,7 @@ async function main(): Promise<void> {
     const records: AnswerRecord[] = [];
     for (let i = 0; i < cases.length; i++) {
       const evalCase = cases[i]!;
-      const rec = await runSystem(system, evalCase, config, mode);
+      const rec = await runSystem(system, evalCase, config, mode, answerStyle);
       records.push(rec);
       console.log(`  [${system} ${i + 1}/${cases.length}] ${evalCase.id} ${rec.correct ? "OK" : "XX"}/${rec.goldInContext ? "G" : "-"} ${rec.tokens}t ret=${rec.retrievalMs}ms tot=${rec.latencyMs}ms`);
     }
