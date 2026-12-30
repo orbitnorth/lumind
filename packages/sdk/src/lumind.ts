@@ -31,6 +31,8 @@ import {
   memoryPolicy,
   packContext,
   planQuery,
+  decomposeQuery,
+  sanitizeSubQueries,
   qualityScore,
   redactPii,
   requestId,
@@ -49,6 +51,7 @@ import {
   reviewId,
   toVector,
 } from "../../core/src/index.ts";
+import type { QueryDecomposer, QueryDecomposerLimits } from "../../core/src/index.ts";
 import type {
   Adapter,
   AdapterHit,
@@ -121,6 +124,9 @@ export type CreateLumindOptions = {
   modelCacheDir?: string;
   contradictionJudge?: ContradictionJudge;
   judgeLimits?: ContradictionJudgeLimits;
+  /** Optional injected query decomposer (Phase 1). Off by default; deterministic fallback used. */
+  queryDecomposer?: QueryDecomposer;
+  queryDecomposerLimits?: QueryDecomposerLimits;
   /**
    * Local bounds. `peerCandidates` caps how many same-scope active memories
    * the write path compares for dedupe/contradiction (default 200); reaching
@@ -336,6 +342,8 @@ export class LumindClient {
   private peerCap: number;
   private maxActiveScan: number;
   private packCounter = 0;
+  private queryDecomposer: QueryDecomposer | undefined;
+  private maxSubQueries: number;
 
   constructor(options: CreateLumindOptions) {
     if (!options || typeof options.dbPath !== "string" || options.dbPath.length === 0) {
@@ -372,6 +380,15 @@ export class LumindClient {
       maxPerWrite: limits.maxPerWrite ?? 1,
       maxPerDay: limits.maxPerDay ?? 100,
     };
+    if (options.queryDecomposer !== undefined && typeof options.queryDecomposer !== "function") {
+      throw new LumindError("invalid_request", "createLumind: queryDecomposer must be a function");
+    }
+    this.queryDecomposer = options.queryDecomposer;
+    const maxSubQueries = options.queryDecomposerLimits?.maxSubQueries ?? 3;
+    if (!Number.isInteger(maxSubQueries) || maxSubQueries < 0 || maxSubQueries > 6) {
+      throw new LumindError("invalid_request", "createLumind: queryDecomposerLimits.maxSubQueries must be an integer between 0 and 6");
+    }
+    this.maxSubQueries = maxSubQueries;
     const peerCandidates = options.limits?.peerCandidates ?? 200;
     if (!Number.isInteger(peerCandidates) || peerCandidates < 1) {
       throw new LumindError("invalid_request", "createLumind: limits.peerCandidates must be a positive integer");
@@ -1311,6 +1328,56 @@ export class LumindClient {
       })
       .filter((c): c is NonNullable<typeof c> => c !== null);
 
+    // Phase 1: deterministic (or injected) query decomposition + multi-query RRF fusion.
+    // Keeps main-query ranking dominant; sub-query hits are capped and score-discounted.
+    let subQueries: string[] = [];
+    let decomposerUsed = false;
+    if (request.decompose !== "off" && active.length > 0) {
+      if (this.queryDecomposer) {
+        try {
+          const raw = await this.queryDecomposer(request.query);
+          subQueries = sanitizeSubQueries(request.query, raw, this.maxSubQueries);
+          decomposerUsed = subQueries.length > 0;
+        } catch {
+          subQueries = [];
+          decomposerUsed = false;
+        }
+      }
+      if (subQueries.length === 0) {
+        subQueries = decomposeQuery(request.query, this.maxSubQueries);
+      }
+    } else {
+      subQueries = [];
+    }
+    if (subQueries.length > 0 && active.length > 0) {
+      const subVectors = await this.embedTexts(subQueries);
+      const perSub = active.length >= 60 ? 8 : 10;
+      let added = 0;
+      const maxAdded = 16;
+      for (let i = 0; i < subQueries.length; i++) {
+        const q = subQueries[i]!;
+        const qv = subVectors[i] as Float64Array | undefined;
+        if (!qv) continue;
+        const subRank = rankMemories(q, active, request.hybrid ?? "auto", { query: qv, byMemory });
+        const hits = subRank.ordered.filter((r) => r.bm25 > 0 || r.vector >= 0.30).slice(0, perSub);
+        for (const r of hits) {
+          if (added >= maxAdded) break;
+          const existing = candidates.find((c) => c.memory.id === r.memory.id);
+          const discounted = round(r.score * 0.78, 4);
+          if (existing) {
+            if (discounted > existing.score) existing.score = discounted;
+          } else {
+            candidates.push({ memory: r.memory, score: discounted, bm25: r.bm25, vector: r.vector, rank: candidates.length + 1 });
+            added++;
+          }
+        }
+        if (added >= maxAdded) break;
+      }
+      if (added > 0) {
+        candidates.sort((a, b) => b.score - a.score || b.bm25 - a.bm25 || a.memory.id.localeCompare(b.memory.id));
+        candidates.forEach((c, i) => { c.rank = i + 1; });
+      }
+    }
     // Multi-route fact/entity/temporal retrieval fusion (intent-routed,
     // distractor-resistant, strictly capped per route, zero N+1).
     const plan = planQuery(request.query);
@@ -1567,6 +1634,8 @@ export class LumindClient {
         candidatesTotal: allActive.length,
         scanCapped,
         adapterCandidates: adapterHits.length,
+        ...(subQueries.length > 0 ? { subQueries } : {}),
+        ...(decomposerUsed ? { decomposerUsed: true } : {}),
       },
       costModel: resolveCostModel({ ...this.cost, ...(request.cost ?? {}) }),
       outputTokens: request.outputTokens ?? 500,

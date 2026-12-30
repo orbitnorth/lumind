@@ -187,6 +187,10 @@ export type PackRequest = {
   outputTokens?: number;
   /** Downstream answer style hint ("auto" detects factual/preference/counting/temporal). */
   answerStyle?: AnswerStyle;
+  /** Enable query decomposition ("auto" uses deterministic; "off" disables). Default "auto". */
+  decompose?: "auto" | "off";
+  /** Override reranking for this pack() call (requires configured reranker). */
+  rerank?: boolean;
 };
 
 export type PackedItem = {
@@ -227,6 +231,14 @@ export type Manifest = {
     candidatesTotal?: number;
     scanCapped?: boolean;
     adapterCandidates?: number;
+    /** Sub-queries generated for multi-query RRF fusion (Phase 1). */
+    subQueries?: string[];
+    /** True when an injected queryDecomposer callback ran (Phase 1). */
+    decomposerUsed?: boolean;
+    /** Active reranker model id when reranking ran (Phase 2). */
+    reranker?: { modelId: string; candidatesReranked: number; fallback?: boolean };
+    /** Count of distilled child memories included in packed context (Phase 3). */
+    distilledIncluded?: number;
   };
   items: PackedItem[];
   excluded: ExcludedItem[];
