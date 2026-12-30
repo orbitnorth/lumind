@@ -158,7 +158,7 @@ CREATE INDEX IF NOT EXISTS idx_ledger_entity ON ledger_events(entity, entity_id)
 // non-empty file on disk, a `VACUUM INTO` backup copy is written next to it
 // (`<db>.pre-v<from>-schema-v<to>.bak`, numbered if one already exists).
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export type SchemaMigration = {
   version: number;
@@ -208,6 +208,31 @@ export const MIGRATIONS: SchemaMigration[] = [
         CREATE INDEX IF NOT EXISTS idx_memories_scope_org ON memories(scope_org_id, status, expired_at);
         CREATE INDEX IF NOT EXISTS idx_memories_scope_namespace ON memories(scope_namespace, status, expired_at);
         CREATE INDEX IF NOT EXISTS idx_memories_created ON memories(created_at DESC, id DESC);
+      `);
+    },
+  },
+  {
+    version: 3,
+    name: "graph-ready-facts",
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS memory_facts (
+          id TEXT PRIMARY KEY,
+          memory_id TEXT NOT NULL,
+          scope_key TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          subject TEXT,
+          predicate TEXT,
+          object TEXT,
+          value_text TEXT,
+          valid_at TEXT,
+          invalid_at TEXT,
+          confidence REAL NOT NULL DEFAULT 0.5,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_memory_facts_memory ON memory_facts(memory_id);
+        CREATE INDEX IF NOT EXISTS idx_memory_facts_scope ON memory_facts(scope_key, kind);
+        CREATE INDEX IF NOT EXISTS idx_memory_facts_subject ON memory_facts(subject);
       `);
     },
   },

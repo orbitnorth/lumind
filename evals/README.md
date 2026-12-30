@@ -81,3 +81,19 @@ $env:LUMIND_EVAL_PROVIDER="auto"
 
 Reports land in `evals/reports/<suite>/report.md` (git-ignored except the
 checked-in fixture report).
+## Frozen benchmark commands (P0)
+
+Use the same slice/budget for comparisons. Default judge: containment/fairer (LUMIND_EVAL_JUDGE=off unless set). Report accuracy, gold-in-context, mean tokens, p95.
+
+```powershell
+$env:LUMIND_EVAL_PROVIDER="deepseek"; $env:LUMIND_EVAL_ANSWERER="openai"; $env:LUMIND_EVAL_JUDGE="off"; $env:LUMIND_EVAL_PACK_BUDGET="4000"
+node --env-file=.env evals/run.ts -- --suite longmemeval-s --data evals/data/longmemeval_oracle.json --limit 20  --systems lumind,full-context --out evals/reports/longmemeval-20
+node --env-file=.env evals/run.ts -- --suite longmemeval-s --data evals/data/longmemeval_oracle.json --limit 30  --systems lumind,full-context --out evals/reports/longmemeval-30
+node --env-file=.env evals/run.ts -- --suite longmemeval-s --data evals/data/longmemeval_oracle.json --limit 50  --systems lumind,full-context --out evals/reports/longmemeval-50
+node --env-file=.env evals/run.ts -- --suite longmemeval-s --data evals/data/longmemeval_oracle.json --limit 100 --systems lumind,full-context,bm25 --out evals/reports/longmemeval-100
+```
+
+Debug failures (gold-in-context but wrong):
+```bash
+node evals/dump-failures.ts --report evals/reports/longmemeval-20/answers/lumind
+```

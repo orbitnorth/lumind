@@ -580,6 +580,25 @@ export class LumindClient {
     return new Float64Array(copy.buffer, 0, length);
   }
 
+  private storeMemoryFacts(memory: Memory, at: string): void {
+    const signals = (memory.metadata as any)?.signals;
+    if (!signals) return;
+    const insert = this.db.prepare(
+      `INSERT OR REPLACE INTO memory_facts (id, memory_id, scope_key, kind, subject, predicate, object, value_text, valid_at, invalid_at, confidence, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    const sk = scopeKey(memory.scope);
+    const add = (kind: string, value: string, subject: string | null = null, predicate: string | null = null, object: string | null = null) => {
+      const id = memoryId(contentHash(memory.id + "|" + kind + "|" + value), memory.scope, at, 0);
+      insert.run(id, memory.id, sk, kind, subject, predicate, object, value, memory.validAt, memory.invalidAt, 0.6, at);
+    };
+    for (const d of (signals.dates ?? []).slice(0,8)) add("date", String(d));
+    for (const n of (signals.numbers ?? []).slice(0,8)) add("number", String(n));
+    for (const e of (signals.entities ?? []).slice(0,8)) add("entity", String(e), String(e), "mentioned_in", memory.id);
+    for (const d of (signals.durations ?? []).slice(0,8)) add("duration", String(d));
+    for (const t of (signals.timePhrases ?? []).slice(0,8)) add("time_phrase", String(t));
+  }
+
   private storeEmbedding(memoryIdValue: string, vector: Float64Array, at: string): void {
     this.db
       .prepare(
@@ -967,6 +986,7 @@ export class LumindClient {
       };
       this.insertVersion(memory, "sdk", "initial write", now);
       this.storeEmbedding(memory.id, contentVector, now);
+      try { this.storeMemoryFacts(memory, now); } catch { /* best-effort graph facts */ }
       this.recordPolicyDecisions(id, outcome.decisions, now);
 
       const reviewItems: ReviewItem[] = [];
