@@ -106,7 +106,7 @@ const FIXTURE_CASES: EvalCase[] = [
   },
 ];
 
-function parseArgs(argv: string[]): { suite: string; systems: SystemName[]; out: string; data?: string; limit?: number; mode: EvalMode; stratified: boolean; answerStyle?: AnswerStyle } {
+function parseArgs(argv: string[]): { suite: string; systems: SystemName[]; out: string; data?: string; limit?: number; mode: EvalMode; stratified: boolean; answerStyle?: AnswerStyle; decompose?: "auto" | "off"; rerank?: "off" | "auto" | "local"; embeddingModel?: string; distill?: boolean } {
   const flag = (name: string): string | undefined => {
     const i = argv.indexOf(name);
     return i >= 0 ? argv[i + 1] : undefined;
@@ -127,7 +127,13 @@ function parseArgs(argv: string[]): { suite: string; systems: SystemName[]; out:
   const styleRaw = (flag("--answer-style") ?? process.env.LUMIND_EVAL_ANSWER_STYLE ?? "").toLowerCase();
   const validStyles = new Set(["auto", "strict", "preference", "compose", "inference", "factual", "counting", "temporal"]);
   const answerStyle = validStyles.has(styleRaw) ? (styleRaw as AnswerStyle) : undefined;
-  return { suite, systems, out, data: flag("--data"), limit: limit && Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : undefined, mode, stratified, answerStyle };
+  const decomposeRaw = (flag("--decompose") ?? "").toLowerCase();
+  const decompose = decomposeRaw === "off" ? "off" : decomposeRaw === "auto" ? "auto" : undefined;
+  const rerankRaw = (flag("--rerank") ?? "").toLowerCase();
+  const rerank = (rerankRaw === "off" || rerankRaw === "auto" || rerankRaw === "local") ? (rerankRaw as "off"|"auto"|"local") : undefined;
+  const embeddingModel = flag("--embedding-model") ?? undefined;
+  const distill = argv.includes("--distill");
+  return { suite, systems, out, data: flag("--data"), limit: limit && Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : undefined, mode, stratified, answerStyle, decompose, rerank, embeddingModel, distill };
 }
 
 function flattenContext(value: unknown): string {
@@ -579,7 +585,7 @@ function splitLongText(text: string, maxChars: number): string[] {
   return chunks;
 }
 
-async function runSystem(system: SystemName, evalCase: EvalCase, config: EvalConfig, mode: EvalMode, answerStyle?: AnswerStyle): Promise<AnswerRecord> {
+async function runSystem(system: SystemName, evalCase: EvalCase, config: EvalConfig, mode: EvalMode, answerStyle?: AnswerStyle, opts?: { decompose?: "auto"|"off"; rerank?: "off"|"auto"|"local"; embeddingModel?: string; distill?: boolean }): Promise<AnswerRecord> {
   // Latency covers only the answering phase (pack/recall + extraction/model), not
   // per-question client setup or ingestion, so systems stay comparable.
   let started = performance.now();
@@ -606,7 +612,22 @@ async function runSystem(system: SystemName, evalCase: EvalCase, config: EvalCon
     tokens = tokenEstimate(context);
   } else {
     const embed = (process.env.LUMIND_EVAL_EMBEDDING as any) || "auto";
-    const lm = createLumind({ dbPath: ":memory:", embedding: embed });
+    const distiller = opts?.distill && (process.env.LUMIND_EVAL_ANSWER_KEY || process.env.DEEPSEEK_API_KEY)
+      ? createOpenAiDistiller({
+          baseUrl: (process.env.LUMIND_EVAL_ANSWER_URL || process.env.DEEPSEEK_BASE_URL || "https://api.deepseek.com/v1"),
+          apiKey: (process.env.LUMIND_EVAL_ANSWER_KEY || process.env.DEEPSEEK_API_KEY || ""),
+          model: (process.env.LUMIND_EVAL_ANSWER_MODEL || "deepseek-chat"),
+          maxFacts: 6,
+          minConfidence: 0.55,
+        })
+      : undefined;
+    const lm = createLumind({
+      dbPath: ":memory:",
+      embedding: embed,
+      ...(opts?.embeddingModel ? { embeddingModel: opts.embeddingModel } : {}),
+      ...(opts?.rerank ? { reranker: opts.rerank } : {}),
+      ...(distiller ? { memoryDistiller: distiller, distillLimits: { maxPerDay: 5000, maxPerWrite: 1, maxFactsPerMemory: 6, minConfidence: 0.55 } } : {}),
+    });
     try {
       const maxChars = 1800;
       if (useStructured && evalCase.sessions) {
@@ -661,6 +682,8 @@ async function runSystem(system: SystemName, evalCase: EvalCase, config: EvalCon
           k: 120,
           placement: (process.env.LUMIND_EVAL_PLACEMENT as any) || undefined,
           answerStyle,
+          ...(opts?.decompose ? { decompose: opts.decompose } : {}),
+          ...(opts?.rerank && opts.rerank !== "off" ? { rerank: true } : {}),
         });
         context = packed.context;
         tokens = packed.tokens;
@@ -706,7 +729,8 @@ async function runSystem(system: SystemName, evalCase: EvalCase, config: EvalCon
 }
 
 async function main(): Promise<void> {
-  const { suite, systems, out, data, limit, mode, stratified, answerStyle } = parseArgs(process.argv.slice(2));
+  const parsed = parseArgs(process.argv.slice(2));
+  const { suite, systems, out, data, limit, mode, stratified, answerStyle } = parsed;
   const allCases = loadCases(suite, data);
   const cases = limit ? (stratified ? stratifiedSample(allCases, limit) : allCases.slice(0, limit)) : allCases;
   const config = evalConfig();
