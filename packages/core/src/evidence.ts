@@ -170,6 +170,22 @@ export function parseReferenceDate(input?: string | null): Date | null {
     }
   }
 
+  // Optional "HH:MM am/pm on " + DD Month[,] YYYY (e.g. LoCoMo "1:56 pm on 8 May, 2023")
+  const dayFirst = s.match(/(?:(\d{1,2}):(\d{2})\s*(am|pm)\s+on\s+)?\b(\d{1,2})(?:st|nd|rd|th)?\s+(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?),?\s+(\d{4})\b/i);
+  if (dayFirst) {
+    let hh = dayFirst[1] ? Number(dayFirst[1]) : 0;
+    const mm = dayFirst[2] ? Number(dayFirst[2]) : 0;
+    const ampm = dayFirst[3]?.toLowerCase();
+    if (ampm === "pm" && hh < 12) hh += 12;
+    if (ampm === "am" && hh === 12) hh = 0;
+    const day = Number(dayFirst[4]);
+    const mo = MONTHS[dayFirst[5]!.toLowerCase()];
+    const y = Number(dayFirst[6]);
+    if (mo !== undefined && day >= 1 && day <= 31 && hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
+      return new Date(Date.UTC(y, mo, day, hh, mm));
+    }
+  }
+
   const direct = new Date(s);
   if (!Number.isNaN(direct.getTime())) return direct;
   return null;

@@ -17,6 +17,9 @@ test("P2: extraction and calendar-accurate temporal normalization", async () => 
   assert.equal(normalizeRelativeDate("last year", "2024-02-29T00:00:00Z"), "2023-02-28");
   assert.equal(normalizeRelativeDate("three weeks ago", "2023/05/22 (Mon) 09:38"), "2023-05-01");
   assert.equal(normalizeRelativeDate("last monday", "2023/05/24 (Wed) 14:00"), "2023-05-22");
+  // Day-first timestamps (e.g. LoCoMo "1:56 pm on 8 May, 2023")
+  assert.equal(normalizeRelativeDate("yesterday", "1:56 pm on 8 May, 2023"), "2023-05-07");
+  assert.equal(normalizeRelativeDate("last week", "12:05 am on 25 May, 2023"), "2023-05-18");
 
   // Signals stored even when ONLY relative time phrases exist (no digits/entities).
   const r2 = await lm.remember({
