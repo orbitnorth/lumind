@@ -26,6 +26,7 @@ import {
   secretEquals,
   type AuthPrincipal,
 } from "./auth.ts";
+import type { MeterForwarder } from "./billing.ts";
 import {
   effectiveQuotas,
   PLAN_QUOTAS,
@@ -52,6 +53,8 @@ export type HostedDeps = {
   embedding?: "auto" | "hash" | "local";
   /** When set, provisioning endpoints require this bearer token. Unset = open (local dev only). */
   adminToken?: string;
+  /** Optional billing meter forwarder (e.g. Stripe). Metering works without it. */
+  billing?: MeterForwarder;
   now?: () => string;
 };
 
@@ -174,7 +177,7 @@ export function createHostedService(deps: HostedDeps) {
 
   async function meter(p: AuthPrincipal, kind: "write" | "pack", amounts: { writes?: number; packedTokens?: number }, idempotencyKey: string | null): Promise<void> {
     try {
-      await store.recordUsage({
+      const recorded = await store.recordUsage({
         tenantId: p.tenantId,
         projectId: p.projectId,
         apiKeyId: p.apiKeyId,
@@ -185,6 +188,12 @@ export function createHostedService(deps: HostedDeps) {
         idempotencyKey,
         atIso: now(),
       });
+      if (!recorded.deduped && deps.billing) {
+        const tenant = await store.getTenant(p.tenantId);
+        if (tenant?.stripeCustomerId) {
+          await deps.billing.forward(recorded.event, tenant.stripeCustomerId);
+        }
+      }
     } catch {
       // Metering must never fail a user request; gaps surface in reconciliation.
     }

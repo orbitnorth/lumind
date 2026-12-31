@@ -11,6 +11,7 @@ import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { createHostedService } from "./api.ts";
+import { createStripeMeterForwarder } from "./billing.ts";
 import { InMemoryHostedStore, PgHostedStore, type HostedStore } from "./store.ts";
 
 const APP_DIR = fileURLToPath(new URL(".", import.meta.url));
@@ -80,11 +81,21 @@ if (!process.env.HOSTED_ADMIN_TOKEN) {
   console.warn("[lumind-hosted] HOSTED_ADMIN_TOKEN unset: provisioning endpoints are open (local dev only)");
 }
 
+const stripeKey = process.env.STRIPE_SECRET_KEY;
+const stripeMeters = process.env.STRIPE_METER_WRITES && process.env.STRIPE_METER_PACKED
+  ? { writes: process.env.STRIPE_METER_WRITES, packedTokens: process.env.STRIPE_METER_PACKED }
+  : null;
+if (stripeKey && !stripeMeters) {
+  console.warn("[lumind-hosted] STRIPE_SECRET_KEY set but STRIPE_METER_WRITES/STRIPE_METER_PACKED missing: metering only, no Stripe forwarding");
+}
 const service = createHostedService({
   store,
   dataDir: DATA_DIR,
   embedding: (process.env.HOSTED_EMBEDDING as "auto" | "hash" | "local" | undefined) ?? "auto",
   adminToken: process.env.HOSTED_ADMIN_TOKEN,
+  billing: stripeKey && stripeMeters
+    ? createStripeMeterForwarder({ secretKey: stripeKey, meters: stripeMeters })
+    : undefined,
 });
 
 const server = createServer((req, res) => {

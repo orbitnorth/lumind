@@ -15,7 +15,7 @@ import { migrateControlPlane, type SqlExecutor } from "./schema.ts";
 
 export type ApiKeyScope = "read" | "write" | "admin";
 
-export type Tenant = { id: string; name: string; createdAt: string };
+export type Tenant = { id: string; name: string; stripeCustomerId: string | null; createdAt: string };
 export type Project = {
   id: string;
   tenantId: string;
@@ -81,6 +81,7 @@ export function effectiveQuotas(project: Project): PlanQuotas {
 export type HostedStore = {
   migrate(): Promise<void>;
   createTenant(name: string): Promise<Tenant>;
+  getTenant(tenantId: string): Promise<Tenant | null>;
   createProject(input: { tenantId: string; name: string; plan?: PlanId; writesQuota?: number | null; packedTokensQuota?: number | null; hardCap?: boolean }): Promise<Project>;
   getProject(tenantId: string, projectId: string): Promise<Project | null>;
   listProjects(tenantId: string): Promise<Project[]>;
@@ -117,9 +118,13 @@ export class InMemoryHostedStore implements HostedStore {
   async migrate(): Promise<void> { /* nothing to migrate in memory */ }
 
   async createTenant(name: string): Promise<Tenant> {
-    const tenant = { id: newId("ten"), name, createdAt: isoNow() };
+    const tenant: Tenant = { id: newId("ten"), name, stripeCustomerId: null, createdAt: isoNow() };
     this.tenants.set(tenant.id, tenant);
     return tenant;
+  }
+
+  async getTenant(tenantId: string): Promise<Tenant | null> {
+    return this.tenants.get(tenantId) ?? null;
   }
 
   async createProject(input: { tenantId: string; name: string; plan?: PlanId; writesQuota?: number | null; packedTokensQuota?: number | null; hardCap?: boolean }): Promise<Project> {
@@ -291,7 +296,14 @@ export class PgHostedStore implements HostedStore {
   async createTenant(name: string): Promise<Tenant> {
     const { rows } = await this.pool.query("INSERT INTO tenants (id, name) VALUES ($1, $2) RETURNING *", [newId("ten"), name]);
     const r = rows[0] as Record<string, unknown>;
-    return { id: String(r.id), name: String(r.name), createdAt: new Date(r.created_at as string).toISOString() };
+    return { id: String(r.id), name: String(r.name), stripeCustomerId: r.stripe_customer_id ? String(r.stripe_customer_id) : null, createdAt: new Date(r.created_at as string).toISOString() };
+  }
+
+  async getTenant(tenantId: string): Promise<Tenant | null> {
+    const { rows } = await this.pool.query("SELECT * FROM tenants WHERE id = $1", [tenantId]);
+    if (!rows[0]) return null;
+    const r = rows[0] as Record<string, unknown>;
+    return { id: String(r.id), name: String(r.name), stripeCustomerId: r.stripe_customer_id ? String(r.stripe_customer_id) : null, createdAt: new Date(r.created_at as string).toISOString() };
   }
 
   async createProject(input: { tenantId: string; name: string; plan?: PlanId; writesQuota?: number | null; packedTokensQuota?: number | null; hardCap?: boolean }): Promise<Project> {
