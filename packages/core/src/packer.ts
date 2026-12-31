@@ -147,11 +147,33 @@ function sortTimestampOf(memory: Memory): number {
   return parsed ? parsed.getTime() : 0;
 }
 
+const SIGN_OFF_CLAUSE_RE = /^(?:(?:yep|yeah|yes|yup|sure|oh|aww+|haha+|hehe+|lol|ok(?:ay)?|alright|cool|nice|awesome|great|well|and)\s+)*(?:hey|hi|hello|yo|bye|goodbye|ttyl|gtg|later|see (?:ya|you)(?: around| soon| later)?|take care|have a (?:good|great|nice) (?:one|day|night|weekend)|have fun|thanks?(?: a lot| so much)?|thank you|you(?:'re| are) welcome|you too|same(?: here)?|no problem|np|got it|will do|sounds? (?:good|great)|i(?:'ll| will) let you know|keep in touch|talk (?:soon|later)|right|me too|bye for now|good luck|congrats|yep|yeah|yes|yup|sure thing|haha+|hehe+|lol|oh|wow|cool|nice|awesome|great|ok(?:ay)?)(?:\s+(?:[a-z]{2,15}))?[!.,?;\s]*$/i;
+
+function isLowValueSignoff(content: string): boolean {
+  const body = content.replace(/^[A-Z][a-zA-Z'_-]{0,20}:\s*/, "").trim();
+  if (!body || body.length > 72) return false;
+  if (/\d/.test(body) || /\?/.test(body)) return false;
+  const parts = body.split(/(?:[.!;,]+|\s+\band\b\s+)/i).map((p) => p.trim()).filter(Boolean);
+  if (parts.length === 0) return true;
+  return parts.every((p) => SIGN_OFF_CLAUSE_RE.test(p));
+}
+
+function formatResolvedDate(raw: string, date: string): string {
+  const r = raw.toLowerCase().trim();
+  if ((r === "last month" || r === "next month") && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return `"${raw}"=${date.slice(0, 7)} (month)`;
+  }
+  if ((r === "last year" || r === "next year") && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return `"${raw}"=${date.slice(0, 4)} (year)`;
+  }
+  return `"${raw}"=${date}`;
+}
+
 function resolvedNoteOf(memory: Memory): string {
   const sig = (memory.metadata as { signals?: { resolvedRefs?: ResolvedDateRef[] } } | undefined)?.signals;
   const refs = sig?.resolvedRefs;
   if (!Array.isArray(refs) || refs.length === 0) return "";
-  const compact = refs.slice(0, 4).map((r) => `"${r.raw}"=${r.date}`).join(", ");
+  const compact = refs.slice(0, 4).map((r) => formatResolvedDate(r.raw, r.date)).join(", ");
   return compact ? ` [resolved: ${compact}]` : "";
 }
 
@@ -535,6 +557,7 @@ export function packContext(input: PackInput): PackedContext {
   };
 
   // Returns the tokens added, or 0 when the item was not selected.
+  const asksSignoff = /\b(?:bye|goodbye|ttyl|sign[- ]?off|farewell|thank)\b/i.test(input.query);
   const trySelect = (
     memory: Memory,
     section: string,
@@ -543,6 +566,10 @@ export function packContext(input: PackInput): PackedContext {
     protectedCoverage = false,
   ): number => {
     if (seen.has(memory.id)) return 0;
+    if (!section.startsWith("pinned") && !protectedCoverage && !asksSignoff && isLowValueSignoff(memory.content)) {
+      exclude(memory.id, "duplicate", "low-information chat sign-off or acknowledgment");
+      return 0;
+    }
     if (input.dedupeAtPack && !section.startsWith("pinned") && !protectedCoverage && coveredParentIds.has(memory.id)) {
       exclude(memory.id, "duplicate", "superseded in pack by distilled child fact(s)");
       return 0;
@@ -877,6 +904,8 @@ export function packContext(input: PackInput): PackedContext {
         const includeRes = resolved && /\b(?:ago|yesterday|today|tomorrow|last\s+(?:week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b/i.test(sent) ? resolved : "";
         const hasValue = concreteValRe.test(sent);
         const valueBonus = hasValue ? 0.4 : 0;
+        const sentTermHits = plan.coreTerms.filter((t) => termMatchesText(sent.replace(/^[A-Z][a-zA-Z'_-]{0,20}:\s*/, "").toLowerCase(), t)).length;
+        const sentRelBonus = includeRes ? 0.6 : 0;
         candidates.push({
           ts,
           refIdx: i + 1,
