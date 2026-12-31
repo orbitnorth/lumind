@@ -100,9 +100,21 @@ test("distill: forget cascades to distilled children and pack shows fact tag", a
     const packed = await lm.pack({ query: "How much were bike lights?", budgetTokens: 500, scope: { userId: "u1" } });
     assert.ok(packed.context.includes("| fact)"));
     assert.equal((packed.manifest.retrieval.distilledIncluded ?? 0) > 0, true);
+    // Default: raw parent is kept alongside its distilled child.
     assert.ok(
-      packed.manifest.excluded.some((e) => e.memoryId === res.memory.id && e.reason === "duplicate" && e.detail.includes("distilled child")),
-      "raw parent turn should be excluded once distilled child is packed",
+      packed.items.some((i) => i.memoryId === res.memory.id),
+      "raw parent turn should be kept by default alongside distilled child",
+    );
+    assert.ok(
+      !packed.manifest.excluded.some((e) => e.memoryId === res.memory.id && e.detail.includes("distilled child")),
+      "raw parent must not be collapsed by default",
+    );
+
+    // Opt-in: collapse the raw parent once the distilled child is packed.
+    const collapsed = await lm.pack({ query: "How much were bike lights?", budgetTokens: 500, scope: { userId: "u1" }, collapseDistilledParents: true });
+    assert.ok(
+      collapsed.manifest.excluded.some((e) => e.memoryId === res.memory.id && e.reason === "duplicate" && e.detail.includes("distilled child")),
+      "raw parent turn should be excluded when collapseDistilledParents is set",
     );
 
     await lm.forget(res.memory.id, { reason: "user request" });

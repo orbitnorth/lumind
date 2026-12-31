@@ -1866,7 +1866,7 @@ export class LumindClient {
       outputTokens: request.outputTokens ?? 500,
       adapter: { enabled: Boolean(this.adapter), hits: adapterHits.length },
       suppressContradictions: request.suppressContradictions ?? true,
-      dedupeAtPack: true,
+      dedupeAtPack: request.collapseDistilledParents ?? false,
       tokenizer: this.tokenizer,
       vectors: byMemory,
       embedding: this.embeddingInfo(),

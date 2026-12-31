@@ -196,6 +196,8 @@ export type PackRequest = {
   decompose?: "auto" | "off";
   /** Override reranking for this pack() call (requires configured reranker). */
   rerank?: boolean;
+  /** Drop a raw parent turn once its distilled child fact(s) are packed. Default false (keep both). */
+  collapseDistilledParents?: boolean;
 };
 
 export type PackedItem = {
