@@ -89,6 +89,7 @@ export type HostedStore = {
   listAgents(tenantId: string, projectId: string): Promise<Agent[]>;
   createApiKey(input: Omit<ApiKeyRecord, "id" | "createdAt" | "lastUsedAt" | "revokedAt">): Promise<ApiKeyRecord>;
   getApiKeyByHash(keyHash: string): Promise<ApiKeyRecord | null>;
+  getApiKeyById(tenantId: string, id: string): Promise<ApiKeyRecord | null>;
   touchApiKey(tenantId: string, id: string, atIso: string): Promise<void>;
   revokeApiKey(tenantId: string, id: string, atIso: string): Promise<boolean>;
   recordUsage(input: Omit<UsageEvent, "id" | "createdAt"> & { atIso?: string }): Promise<{ event: UsageEvent; deduped: boolean }>;
@@ -172,6 +173,11 @@ export class InMemoryHostedStore implements HostedStore {
   async getApiKeyByHash(keyHash: string): Promise<ApiKeyRecord | null> {
     for (const k of this.keys.values()) if (k.keyHash === keyHash) return k;
     return null;
+  }
+
+  async getApiKeyById(tenantId: string, id: string): Promise<ApiKeyRecord | null> {
+    const k = this.keys.get(id);
+    return k && k.tenantId === tenantId ? k : null;
   }
 
   async touchApiKey(_tenantId: string, id: string, atIso: string): Promise<void> {
@@ -353,6 +359,13 @@ export class PgHostedStore implements HostedStore {
   async getApiKeyByHash(keyHash: string): Promise<ApiKeyRecord | null> {
     const { rows } = await this.pool.query("SELECT * FROM api_keys WHERE key_hash = $1", [keyHash]);
     return rows[0] ? mapKey(rows[0] as KeyRow) : null;
+  }
+
+  async getApiKeyById(tenantId: string, id: string): Promise<ApiKeyRecord | null> {
+    return this.withTenant(tenantId, async (client) => {
+      const { rows } = await client.query("SELECT * FROM api_keys WHERE id = $1", [id]);
+      return rows[0] ? mapKey(rows[0] as KeyRow) : null;
+    });
   }
 
   async touchApiKey(tenantId: string, id: string, atIso: string): Promise<void> {
