@@ -47,17 +47,20 @@ export function localRerankerAvailable(opts: LocalRerankerOptions = {}): boolean
   }
 }
 
-type SequenceClassifier = (
-  input: { text: string; text_pair: string }[],
-  opts?: { top_k?: number | null },
-) => Promise<Array<{ label: string; score: number } | Array<{ label: string; score: number }>>>;
+type LoadedCrossEncoder = {
+  tokenizer: (
+    texts: string[],
+    opts: { text_pair: string[]; padding: boolean; truncation: boolean; max_length?: number },
+  ) => Record<string, unknown>;
+  model: (inputs: Record<string, unknown>) => Promise<{ logits: { data: Float32Array | number[] } }>;
+};
 
-const ONNX_RERANK_CACHE = new Map<string, Promise<SequenceClassifier>>();
+const ONNX_RERANK_CACHE = new Map<string, Promise<LoadedCrossEncoder>>();
 
 /**
  * Local offline ONNX cross-encoder reranker (default: Xenova/ms-marco-MiniLM-L-6-v2).
- * Uses text-classification pipeline via @huggingface/transformers so raw
- * relevance scores are computed per (query, passage) pair.
+ * Reads raw sequence-classification logits directly (NOT text-classification
+ * softmax, which collapses single-logit MS-MARCO outputs to 1.0).
  */
 export class LocalOnnxReranker implements Reranker {
   readonly kind = "local-onnx" as const;
@@ -69,7 +72,7 @@ export class LocalOnnxReranker implements Reranker {
     this.modelId = opts.modelId ?? LOCAL_RERANKER_MODEL_ID;
   }
 
-  private load(): Promise<SequenceClassifier> {
+  private load(): Promise<LoadedCrossEncoder> {
     const cacheDir = this.opts.cacheDir ?? defaultModelCacheDir();
     const dtype = this.opts.dtype ?? "q8";
     const key = `${cacheDir}|${this.modelId}|${dtype}|${this.opts.allowRemote ? 1 : 0}`;
@@ -80,8 +83,9 @@ export class LocalOnnxReranker implements Reranker {
         transformers.env.cacheDir = cacheDir;
         transformers.env.allowLocalModels = true;
         transformers.env.allowRemoteModels = this.opts.allowRemote ?? false;
-        const pipe = await transformers.pipeline("text-classification", this.modelId, { dtype });
-        return pipe as unknown as SequenceClassifier;
+        const tokenizer = await transformers.AutoTokenizer.from_pretrained(this.modelId);
+        const model = await transformers.AutoModelForSequenceClassification.from_pretrained(this.modelId, { dtype });
+        return { tokenizer, model } as unknown as LoadedCrossEncoder;
       })();
       ONNX_RERANK_CACHE.set(key, pending);
     }
@@ -91,18 +95,25 @@ export class LocalOnnxReranker implements Reranker {
   async rerank(query: string, candidates: RerankCandidate[]): Promise<RerankResult[]> {
     if (candidates.length === 0) return [];
     const maxChars = this.opts.maxCandidateChars ?? 600;
-    const classifier = await this.load();
-    const pairs = candidates.map((c) => ({
-      text: query,
-      text_pair: c.text.length > maxChars ? c.text.slice(0, maxChars) : c.text,
-    }));
-    const raw = await classifier(pairs, { top_k: 1 });
-    return candidates.map((c, i) => {
-      const entry = raw[i];
-      const item = Array.isArray(entry) ? entry[0] : entry;
-      const score = typeof item?.score === "number" && Number.isFinite(item.score) ? item.score : 0;
-      return { id: c.id, score };
-    });
+    const { tokenizer, model } = await this.load();
+    const out: RerankResult[] = [];
+    // Process in small batches to keep ONNX memory and padding bounded.
+    const batchSize = 16;
+    for (let start = 0; start < candidates.length; start += batchSize) {
+      const slice = candidates.slice(start, start + batchSize);
+      const queries = slice.map(() => query);
+      const passages = slice.map((c) => (c.text.length > maxChars ? c.text.slice(0, maxChars) : c.text));
+      const inputs = tokenizer(queries, { text_pair: passages, padding: true, truncation: true, max_length: 512 });
+      const { logits } = await model(inputs);
+      const data = logits.data;
+      const stride = slice.length > 0 ? Math.max(1, Math.floor(data.length / slice.length)) : 1;
+      for (let i = 0; i < slice.length; i++) {
+        // For 1-logit MS-MARCO models stride === 1; for 2-class models take class-1 logit.
+        const raw = Number(data[i * stride + (stride > 1 ? 1 : 0)]);
+        out.push({ id: slice[i]!.id, score: Number.isFinite(raw) ? raw : 0 });
+      }
+    }
+    return out;
   }
 }
 
