@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createLumind } from "../packages/sdk/src/index.ts";
+import { bm25Scores, createLumind, extractKeySentences, planQuery, termMatchesText } from "../packages/sdk/src/index.ts";
 import { fixedClock } from "./helpers.ts";
 
 test("packer: evidence tags and structured signals", async () => {
@@ -83,5 +83,97 @@ test("packer: BM25 inflection matching and round-robin Key Facts for multi-sessi
   assert.ok(digest.includes("$40"), "bike lights $40 in digest");
   assert.ok(digest.includes("$25"), "chain replacement $25 in digest");
   assert.ok(packed.tokens <= 800, "strictly respects budget");
+  lm.close();
+});
+
+test("evidence: extractKeySentences skips speaker-prefix greetings and pure chat filler", () => {
+  const plan = planQuery("When did Andrew start his new job as a financial analyst?");
+  const turn = "Andrew: Hey Audrey! So, I started a new job as a Financial Analyst last week - it's been quite a change. How about you?";
+  const picked = extractKeySentences(turn, plan, 2, true);
+  assert.equal(picked.length, 1);
+  assert.ok(picked[0]!.includes("Financial Analyst last week"), `expected job sentence, got: ${picked[0]}`);
+  assert.ok(!/Hey Audrey/i.test(picked.join(" ")), "greeting must be excluded");
+
+  assert.deepEqual(extractKeySentences("Andrew: Will do!", plan, 2, true), []);
+  assert.deepEqual(extractKeySentences("John: Me too.", planQuery("What items does John collect?"), 2, true), []);
+  assert.deepEqual(extractKeySentences("John: That's great Tim!", planQuery("What items does John collect?"), 2, true), []);
+});
+
+test("packer: Key Facts digest surfaces highest-scoring sentence with resolved date instead of turn greeting", async () => {
+  const lm = createLumind({ dbPath: ":memory:", clock: () => "2023-06-01T00:00:00.000Z" });
+  const scope = { namespace: "chat" };
+  await lm.remember({
+    content: "Andrew: Hey Audrey! So, I started a new job as a Financial Analyst last week - it's been quite a change.",
+    scope,
+    metadata: { passage: 1, role: "user", sessionDate: "1:10 pm on 27 March, 2023" },
+  });
+  await lm.remember({
+    content: "Andrew: I also accepted the Financial Analyst offer yesterday and ordered a laptop.",
+    scope,
+    metadata: { passage: 2, role: "user", sessionDate: "1:10 pm on 20 March, 2023" },
+  });
+  await lm.remember({
+    content: "Andrew: Will do! Thanks!",
+    scope,
+    metadata: { passage: 3, role: "user", sessionDate: "1:10 pm on 1 April, 2023" },
+  });
+  const packed = await lm.pack({
+    query: "When did Andrew start his new job as a financial analyst?",
+    scope,
+    budgetTokens: 800,
+  });
+  const digest = packed.context.split("## Primary Evidence")[0] ?? "";
+  assert.ok(digest.includes("2023-03-20"), `expected resolved date 2023-03-20 in digest:\n${digest}`);
+  assert.ok(!/Hey Audrey|Will do/i.test(digest), `digest should exclude chat greetings:\n${digest}`);
+  lm.close();
+});
+
+test("text & evidence: derivational stem matching connects collect<->collection without mangling stopwords", () => {
+  const docs = [
+    "John: That is great Tim. I love talking about my sneaker collection.",
+    "John: I also like to collect jerseys on weekends.",
+    "John: What a great question about section two!",
+  ];
+  const scores = bm25Scores("What items does John collect?", docs);
+  assert.ok(scores[0]! > scores[2]!, `sneaker collection (${scores[0]}) must outrank unrelated question (${scores[2]})`);
+  assert.ok(scores[1]! > scores[2]!, `collect jerseys (${scores[1]}) must outrank unrelated question (${scores[2]})`);
+  assert.equal(termMatchesText("my sneaker collection", "collect"), true);
+  assert.equal(termMatchesText("i like to collect jerseys", "collection"), true);
+  assert.equal(termMatchesText("that is a good quest", "question"), false);
+});
+
+test("packer: drops pure chat sign-offs to preserve budget and renders month/year precision for relative months", async () => {
+  const lm = createLumind({ dbPath: ":memory:", clock: () => "2023-08-01T00:00:00.000Z" });
+  const scope = { namespace: "chat" };
+  await lm.remember({
+    content: "Joanna: Bye Nate!",
+    scope,
+    metadata: { passage: 1, role: "user", sessionDate: "10:00 am on 16 July, 2023" },
+  });
+  await lm.remember({
+    content: "Audrey: Yep ttyl!",
+    scope,
+    metadata: { passage: 1, role: "user", sessionDate: "10:00 am on 16 July, 2023" },
+  });
+  await lm.remember({
+    content: "John: Take care and have a good one!",
+    scope,
+    metadata: { passage: 1, role: "user", sessionDate: "10:00 am on 16 July, 2023" },
+  });
+  await lm.remember({
+    content: "John: I'm stoked for my game in Seattle next month!",
+    scope,
+    metadata: { passage: 2, role: "user", sessionDate: "4:21 pm on 16 July, 2023" },
+  });
+  const packed = await lm.pack({
+    query: "When is John's game in Seattle?",
+    scope,
+    budgetTokens: 400,
+  });
+  assert.ok(!packed.context.includes("Bye Nate"), "sign-off must be excluded from pack");
+  assert.ok(!packed.context.includes("Yep ttyl"), "ttyl must be excluded from pack");
+  assert.ok(!packed.context.includes("Take care and have a good one"), "farewell must be excluded from pack");
+  assert.ok(packed.context.includes(`"next month"=2023-08 (month)`), `expected month-level precision:\n${packed.context}`);
+  assert.ok(!packed.context.includes(`"next month"=2023-08-16`), "must not emit misleading exact day for next month");
   lm.close();
 });
