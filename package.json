@@ -33,8 +33,10 @@
   "devDependencies": {
     "@types/node": "^24.19.5",
     "@types/pg": "^8.23.1",
+    "ai": "^7.1.23",
     "pg": "^8.23.1",
-    "typescript": "^5"
+    "typescript": "^5",
+    "zod": "^4.6.7"
   },
   "packageManager": "pnpm@12.23.0",
   "dependencies": {

@@ -50,6 +50,10 @@
       "types": "./dist/adapters/src/pgvector.d.ts",
       "import": "./dist/adapters/src/pgvector.js"
     },
+    "./adapters/vercel-ai": {
+      "types": "./dist/adapters/src/frameworks/vercel-ai.d.ts",
+      "import": "./dist/adapters/src/frameworks/vercel-ai.js"
+    },
     "./mcp": {
       "types": "./dist/mcp/src/server.d.ts",
       "import": "./dist/mcp/src/server.js"
@@ -78,13 +82,21 @@
   },
   "peerDependencies": {
     "@huggingface/transformers": "^4.3.2",
-    "pg": "^8.0.0"
+    "ai": "^7.0.0",
+    "pg": "^8.0.0",
+    "zod": "^3.25.76 || ^4.1.8"
   },
   "peerDependenciesMeta": {
     "@huggingface/transformers": {
       "optional": true
     },
+    "ai": {
+      "optional": true
+    },
     "pg": {
+      "optional": true
+    },
+    "zod": {
       "optional": true
     }
   }
