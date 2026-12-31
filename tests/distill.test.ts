@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createLumind, parseDistilledFacts } from "../packages/sdk/src/index.ts";
+import {
+  collectResolvedDateAnchors,
+  createLumind,
+  parseDistilledFacts,
+} from "../packages/sdk/src/index.ts";
 
 function tempDb(name: string): string {
   const dir = mkdtempSync(join(tmpdir(), "lumind-"));
@@ -96,6 +100,10 @@ test("distill: forget cascades to distilled children and pack shows fact tag", a
     const packed = await lm.pack({ query: "How much were bike lights?", budgetTokens: 500, scope: { userId: "u1" } });
     assert.ok(packed.context.includes("| fact)"));
     assert.equal((packed.manifest.retrieval.distilledIncluded ?? 0) > 0, true);
+    assert.ok(
+      packed.manifest.excluded.some((e) => e.memoryId === res.memory.id && e.reason === "duplicate" && e.detail.includes("distilled child")),
+      "raw parent turn should be excluded once distilled child is packed",
+    );
 
     await lm.forget(res.memory.id, { reason: "user request" });
     const recalled = await lm.recall({ query: "bike lights", scope: { userId: "u1" }, k: 10, includeNonActive: true });
@@ -105,4 +113,13 @@ test("distill: forget cascades to distilled children and pack shows fact tag", a
     await lm.close();
     rmSync(join(db, ".."), { recursive: true, force: true });
   }
+});
+
+test("distill: collectResolvedDateAnchors computes exact UTC weekday and weekend dates", () => {
+  const anchors = collectResolvedDateAnchors(
+    "I ran a charity race the sunday before today and camped last weekend.",
+    "1:56 pm on 25 May, 2023",
+  );
+  assert.ok(anchors.some((a) => a.raw.includes("sunday before") && a.date === "2023-05-21"));
+  assert.ok(anchors.some((a) => a.raw === "last weekend" && a.date.includes("2023-05-20")));
 });

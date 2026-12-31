@@ -130,7 +130,7 @@ export function answerStyleSystemPrompt(style: ResolvedAnswerStyle): string {
     case "strict":
     case "factual":
     default:
-      return "Answer the question using only the provided context. Be concise and factual. Give the specific value, name, or number asked for. If the answer is not in context, say \"unknown\".";
+      return "Answer the question using only the provided context. Be concise and factual. Connect related clues across multiple [E#] blocks when needed, and list every distinct matching item mentioned across the context rather than stopping at the first one. Give the specific value, name, or number asked for. If the answer is not in context, say \"unknown\".";
   }
 }
 

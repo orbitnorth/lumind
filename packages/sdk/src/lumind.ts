@@ -35,6 +35,7 @@ import {
   sanitizeSubQueries,
   resolveReranker,
   blendRerankScores,
+  collectResolvedDateAnchors,
   parseDistilledFacts,
   parseReferenceDate,
   qualityScore,
@@ -1336,12 +1337,14 @@ export class LumindClient {
             ).get(chunkParent, chunkIndex - 1) as { content: string } | undefined;
             previousTurn = prev?.content?.slice(0, 500) ?? null;
           }
+          const refDate = (typeof meta?.sessionDate === "string" ? meta.sessionDate : null) ?? result.memory.validAt ?? null;
           const raw = await this.memoryDistiller({
             memoryId: result.memory.id,
             content: result.memory.content,
             role: typeof meta?.role === "string" ? meta.role : null,
-            referenceDate: (typeof meta?.sessionDate === "string" ? meta.sessionDate : null) ?? result.memory.validAt ?? null,
+            referenceDate: refDate,
             previousTurn,
+            resolvedDates: collectResolvedDateAnchors(result.memory.content, refDate),
           });
           distilled = await this.persistDistilledChildren(result.memory, raw, now);
         } catch (err) {

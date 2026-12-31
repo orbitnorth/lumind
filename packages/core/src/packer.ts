@@ -170,7 +170,8 @@ function headerTagsOf(memory: Memory): string {
   if (typeof meta.role === "string" && (meta.role === "user" || meta.role === "assistant" || meta.role === "tool")) {
     parts.push(meta.role);
   }
-  if (meta.distilled === true) parts.push("fact");
+  if (meta.observation === true) parts.push("obs");
+  else if (meta.distilled === true) parts.push("fact");
   return parts.length > 0 ? ` (${parts.join(" | ")})` : "";
 }
 
@@ -509,6 +510,30 @@ export function packContext(input: PackInput): PackedContext {
     return best;
   };
 
+  // Parent/child dedupe: when distilled child fact(s) are already packed for a
+  // raw parent turn, skip packing that raw parent so we never spend ~35-40% of
+  // the token budget on duplicate raw+distilled pairs.
+  const coveredParentIds = new Set<string>();
+  const parentIdOf = (m: Memory): string | null => {
+    const df = (m as { derivedFrom?: string | null }).derivedFrom;
+    if (typeof df === "string" && df.length > 0) return df;
+    const mdf = m.metadata?.derivedFrom;
+    return typeof mdf === "string" && mdf.length > 0 ? mdf : null;
+  };
+  const dropRawParentIfCovered = (parentId: string): void => {
+    const idx = selected.findIndex((s) => s.memory.id === parentId && !s.protectedCoverage && s.section !== "pinned");
+    if (idx < 0) return;
+    const [removed] = selected.splice(idx, 1);
+    if (!removed) return;
+    usedApprox = Math.max(0, usedApprox - (removed.tokens + RENDER_OVERHEAD_RESERVE + 1));
+    lineCount = Math.max(0, lineCount - 1);
+    sectionUsed.set(removed.section, Math.max(0, (sectionUsed.get(removed.section) ?? 0) - removed.tokens));
+    seen.delete(removed.memory.id);
+    const vi = selectedVectors.findIndex((entry) => entry.memory.id === parentId);
+    if (vi >= 0) selectedVectors.splice(vi, 1);
+    exclude(removed.memory.id, "duplicate", "superseded in pack by distilled child fact(s)");
+  };
+
   // Returns the tokens added, or 0 when the item was not selected.
   const trySelect = (
     memory: Memory,
@@ -518,6 +543,10 @@ export function packContext(input: PackInput): PackedContext {
     protectedCoverage = false,
   ): number => {
     if (seen.has(memory.id)) return 0;
+    if (input.dedupeAtPack && !section.startsWith("pinned") && !protectedCoverage && coveredParentIds.has(memory.id)) {
+      exclude(memory.id, "duplicate", "superseded in pack by distilled child fact(s)");
+      return 0;
+    }
     if (!section.startsWith("pinned") && input.suppressContradictions) {
       const sup = input.suppressed.get(memory.id);
       if (sup) {
@@ -578,6 +607,13 @@ export function packContext(input: PackInput): PackedContext {
     excluded.delete(memory.id);
     usedApprox += deltaUsed;
     sectionUsed.set(section, (sectionUsed.get(section) ?? 0) + tokens);
+    if (input.dedupeAtPack && !section.startsWith("pinned")) {
+      const pId = parentIdOf(memory);
+      if (pId) {
+        coveredParentIds.add(pId);
+        dropRawParentIfCovered(pId);
+      }
+    }
     return tokens;
   };
 
@@ -848,7 +884,7 @@ export function packContext(input: PackInput): PackedContext {
           memId: s.memory.id,
           dateStr,
           sent: sent + includeRes,
-          score: s.score + (termBonusById.get(s.memory.id) ?? 0) + roleBonus + valueBonus + (s.memory.metadata?.distilled === true ? 0.35 : 0),
+          score: s.score + (termBonusById.get(s.memory.id) ?? 0) + roleBonus + valueBonus + (s.memory.metadata?.observation === true ? 0.4 : s.memory.metadata?.distilled === true ? 0.35 : 0),
           role,
           hasValue,
           orderInMem,
