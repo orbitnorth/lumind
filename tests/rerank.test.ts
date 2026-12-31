@@ -8,6 +8,8 @@ import {
   createLumind,
   KNOWN_LOCAL_MODELS,
   LocalOnnxEmbeddingProvider,
+  LocalOnnxReranker,
+  localRerankerAvailable,
 } from "../packages/sdk/src/index.ts";
 
 function tempDb(name: string): string {
@@ -123,4 +125,21 @@ test("rerank: BGE model spec has dimensions/prefix and embedQueries prepends pre
   assert.deepEqual(calls[0], ["doc text"]);
   assert.equal(calls[1]?.[0]?.startsWith("Represent this sentence"), true);
   assert.equal(calls[1]?.[0]?.endsWith("query text"), true);
+});
+
+test("rerank: real local ONNX cross-encoder ranks relevant passage first (skipped unless cached)", async (t) => {
+  if (!localRerankerAvailable()) {
+    t.skip("local reranker model not cached (run: node scripts/fetch-embedding-model.mjs --reranker)");
+    return;
+  }
+  const reranker = new LocalOnnxReranker();
+  const results = await reranker.rerank("capital of France", [
+    { id: "apples", text: "I like eating apples" },
+    { id: "paris", text: "Paris is the capital of France" },
+  ]);
+  const byId = new Map(results.map((r) => [r.id, r.score]));
+  const paris = byId.get("paris") ?? -Infinity;
+  const apples = byId.get("apples") ?? Infinity;
+  assert.ok(paris > apples, `relevant (${paris}) must outscore irrelevant (${apples})`);
+  assert.notEqual(paris, apples, "raw logits must differ (softmax-collapse regression guard)");
 });

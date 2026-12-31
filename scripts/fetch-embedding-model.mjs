@@ -6,9 +6,13 @@
 //
 // Downloads model files into <repo>/data/models (or LUMIND_MODEL_CACHE) so every
 // later run is fully offline: the runtime sets allowRemoteModels = false and
-// reads only the local cache.
+// reads only the local cache. This script is the ONLY place remote downloads
+// are allowed; reranker warm-up mirrors the runtime raw-logits load path
+// (AutoTokenizer + AutoModelForSequenceClassification), not the
+// text-classification softmax pipeline (which collapses 1-logit MS-MARCO
+// outputs to 1.0).
 import { fileURLToPath } from "node:url";
-import { pipeline, env } from "@huggingface/transformers";
+import { pipeline, AutoTokenizer, AutoModelForSequenceClassification, env } from "@huggingface/transformers";
 
 const argv = process.argv.slice(2);
 function flag(name) {
@@ -24,12 +28,23 @@ env.cacheDir = process.env.LUMIND_MODEL_CACHE ?? fileURLToPath(new URL("../data/
 env.allowLocalModels = true;
 env.allowRemoteModels = true;
 
-const pipe = await pipeline(task, modelId, { dtype });
 if (task === "feature-extraction") {
-  const out = await pipe(["warm the cache"], { pooling: "mean", normalize: true });
+  const extractor = await pipeline("feature-extraction", modelId, { dtype });
+  const out = await extractor(["warm the cache"], { pooling: "mean", normalize: true });
   console.log(`model cached in ${env.cacheDir} (dims ${out.dims[out.dims.length - 1]})`);
 } else {
-  const out = await pipe([{ text: "capital of France", text_pair: "Paris is the capital of France" }], { top_k: 1 });
-  const item = Array.isArray(out?.[0]) ? out[0][0] : out?.[0];
-  console.log(`model cached in ${env.cacheDir} (task=${task}, sample score=${item?.score ?? "n/a"})`);
+  const tokenizer = await AutoTokenizer.from_pretrained(modelId);
+  const model = await AutoModelForSequenceClassification.from_pretrained(modelId, { dtype });
+  const query = "capital of France";
+  const passages = ["Paris is the capital of France", "I like eating apples"];
+  const inputs = tokenizer(passages.map(() => query), { text_pair: passages, padding: true, truncation: true, max_length: 512 });
+  const { logits } = await model(inputs);
+  const data = logits.data;
+  const stride = Math.max(1, Math.floor(data.length / passages.length));
+  const scores = passages.map((_, i) => Number(data[i * stride + (stride > 1 ? 1 : 0)]));
+  console.log(`model cached in ${env.cacheDir} (task=${task}, relevant logit=${scores[0]}, irrelevant logit=${scores[1]})`);
+  if (!(scores[0] > scores[1])) {
+    console.error("reranker warm-up FAILED: relevant passage must outscore irrelevant passage");
+    process.exit(1);
+  }
 }
