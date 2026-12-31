@@ -188,3 +188,45 @@ test("evidence: short factual sentences survive into Key Facts, filler still exc
   const picked = extractKeySentences("My desk faces the north window.", planQuery("What do I prefer for my workspace setup?"), 2, true);
   assert.deepEqual(picked, ["My desk faces the north window."]);
 });
+
+test("packer: factual temporal closer is not dropped as a sign-off", async () => {
+  const lm = createLumind({ dbPath: ":memory:", clock: () => "2023-08-01T00:00:00.000Z" });
+  const scope = { namespace: "chat2" };
+  await lm.remember({
+    content: "Alex: See you tomorrow!",
+    scope,
+    metadata: { passage: 1, role: "user", sessionDate: "10:00 am on 1 August, 2023" },
+  });
+  await lm.remember({
+    content: "Alex: Bye for now, take care!",
+    scope,
+    metadata: { passage: 2, role: "user", sessionDate: "10:05 am on 1 August, 2023" },
+  });
+  const packed = await lm.pack({ query: "When will I see Alex?", scope, budgetTokens: 400 });
+  assert.ok(packed.context.includes("See you tomorrow"), `temporal closer must be packed:\n${packed.context}`);
+  assert.ok(!packed.context.includes("Bye for now"), `pure sign-off must still be dropped:\n${packed.context}`);
+  lm.close();
+});
+
+test("packer: Key Facts digest keeps one fact per session under a tight budget", async () => {
+  const lm = createLumind({ dbPath: ":memory:", clock: () => "2023-08-01T00:00:00.000Z" });
+  const scope = { namespace: "breadth" };
+  const rows: Array<[string, string]> = [
+    ["John: I love talking about my sneaker collection from New York.", "10:00 am on 1 March, 2023"],
+    ["John: I also like to collect vintage jerseys on weekends.", "10:00 am on 2 April, 2023"],
+    ["John: Lately I collect vinyl records and play them often.", "10:00 am on 3 May, 2023"],
+  ];
+  for (let i = 0; i < rows.length; i++) {
+    await lm.remember({
+      content: rows[i]![0],
+      scope,
+      metadata: { passage: i + 1, role: "user", sessionDate: rows[i]![1] },
+    });
+  }
+  const packed = await lm.pack({ query: "What does John collect?", scope, budgetTokens: 400 });
+  const digest = packed.context.split("## Primary Evidence")[0] ?? "";
+  for (const word of ["sneaker", "jerseys", "vinyl records"]) {
+    assert.ok(digest.includes(word), `digest must include ${word}:\n${digest}`);
+  }
+  lm.close();
+});

@@ -149,10 +149,15 @@ function sortTimestampOf(memory: Memory): number {
 
 const SIGN_OFF_CLAUSE_RE = /^(?:(?:yep|yeah|yes|yup|sure|oh|aww+|haha+|hehe+|lol|ok(?:ay)?|alright|cool|nice|awesome|great|well|and)\s+)*(?:hey|hi|hello|yo|bye|goodbye|ttyl|gtg|later|see (?:ya|you)(?: around| soon| later)?|take care|have a (?:good|great|nice) (?:one|day|night|weekend)|have fun|thanks?(?: a lot| so much)?|thank you|you(?:'re| are) welcome|you too|same(?: here)?|no problem|np|got it|will do|sounds? (?:good|great)|i(?:'ll| will) let you know|keep in touch|talk (?:soon|later)|right|me too|bye for now|good luck|congrats|yep|yeah|yes|yup|sure thing|haha+|hehe+|lol|oh|wow|cool|nice|awesome|great|ok(?:ay)?)(?:\s+(?:[a-z]{2,15}))?[!.,?;\s]*$/i;
 
+const TEMPORAL_CLOSER_RE = /\b(?:tomorrow|tonight|yesterday|today|ago|next\s+(?:week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|last\s+(?:week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i;
+
 function isLowValueSignoff(content: string): boolean {
   const body = content.replace(/^[A-Z][a-zA-Z'_-]{0,20}:\s*/, "").trim();
   if (!body || body.length > 72) return false;
   if (/\d/.test(body) || /\?/.test(body)) return false;
+  // Factual closers ("See you tomorrow!") carry temporal information — never drop as pure sign-off.
+  if (TEMPORAL_CLOSER_RE.test(body)) return false;
+  if (/\$\s?\d|\b\d{1,2}:\d{2}\b/.test(body)) return false;
   const parts = body.split(/(?:[.!;,]+|\s+\band\b\s+)/i).map((p) => p.trim()).filter(Boolean);
   if (parts.length === 0) return true;
   return parts.every((p) => SIGN_OFF_CLAUSE_RE.test(p));
@@ -566,7 +571,9 @@ export function packContext(input: PackInput): PackedContext {
     protectedCoverage = false,
   ): number => {
     if (seen.has(memory.id)) return 0;
-    if (!section.startsWith("pinned") && !protectedCoverage && !asksSignoff && isLowValueSignoff(memory.content)) {
+    const bodyLower = memory.content.replace(/^[A-Z][a-zA-Z'_-]{0,20}:\s*/, "").toLowerCase();
+    const matchesCoreTerm = plan.coreTerms.some((t) => termMatchesText(bodyLower, t));
+    if (!section.startsWith("pinned") && !protectedCoverage && !asksSignoff && !matchesCoreTerm && isLowValueSignoff(memory.content)) {
       exclude(memory.id, "duplicate", "low-information chat sign-off or acknowledgment");
       return 0;
     }
@@ -939,6 +946,11 @@ export function packContext(input: PackInput): PackedContext {
         remainder.push(c);
       }
     }
+    // Breadth is guaranteed structurally above: every memory's best sentence
+    // enters `prioritized` before any second sentence enters `remainder`.
+    // Within the first pass, score order matters — chronological emission was
+    // measured to truncate newest knowledge-update facts (haystack inDigest
+    // 16/24 -> 9/24), so keep highest-scoring first.
     prioritized.sort((a, b) => b.score - a.score || a.ts - b.ts || a.refIdx - b.refIdx);
     remainder.sort((a, b) => b.score - a.score || a.ts - b.ts || a.refIdx - b.refIdx);
     const orderedCandidates = [...prioritized, ...remainder];
