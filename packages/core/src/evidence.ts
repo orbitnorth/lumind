@@ -383,11 +383,13 @@ export function termMatchesText(lowerText: string, term: string): boolean {
     return new RegExp(`\\b${escaped}s?\\b`).test(lowerText);
   }
   if (lowerText.includes(term)) return true;
-  // Light plural/verb stem tolerance for longer words (e.g. "tomatoes" <-> "tomato", "marigolds" <-> "marigold")
+  // Light plural/verb/noun stem tolerance for longer words (e.g. "tomatoes" <-> "tomato", "collection" <-> "collect")
   if (term.endsWith("es") && term.length >= 6 && lowerText.includes(term.slice(0, -2))) return true;
   if (term.endsWith("s") && term.length >= 5 && lowerText.includes(term.slice(0, -1))) return true;
   if (term.endsWith("ed") && term.length >= 6 && lowerText.includes(term.slice(0, -2))) return true;
   if (term.endsWith("ing") && term.length >= 7 && lowerText.includes(term.slice(0, -3))) return true;
+  if (term.endsWith("ion") && term.length >= 8 && /(?:ct|pt|nt|st|rt)ion$/.test(term) && !/(?:question|section|mention|patient|fiction|portion)$/.test(term) && lowerText.includes(term.slice(0, -3))) return true;
+  if (term.endsWith("ment") && term.length >= 9 && !/(?:ement|ament|iment)$/.test(term) && lowerText.includes(term.slice(0, -4))) return true;
   return false;
 }
 

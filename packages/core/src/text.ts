@@ -98,18 +98,30 @@ export function cosine(a: Float64Array, b: Float64Array): number {
   return d;
 }
 
-// Lightweight English inflection stemmer used inside BM25 so plurals and
-// common verb endings ("cocktails"<->"cocktail", "tanks"<->"tank",
-// "visited"<->"visit", "berries"<->"berry") match without pulling in a
-// heavyweight NLP dependency.
+// Lightweight English inflection/derivation stemmer used inside BM25 so
+// plurals, verb endings, and common noun/verb pairs ("cocktails"<->"cocktail",
+// "visited"<->"visit", "berries"<->"berry", "collection"<->"collect",
+// "investment"<->"invest") match without a heavyweight NLP dependency.
 function bm25Stem(word: string): string {
-  if (word.length <= 3) return word;
-  if (word.endsWith("ies") && word.length >= 5) return `${word.slice(0, -3)}y`;
-  if (word.endsWith("es") && word.length >= 5 && /(?:s|x|z|ch|sh)es$/.test(word)) return word.slice(0, -2);
-  if (word.endsWith("s") && !word.endsWith("ss") && word.length >= 4) return word.slice(0, -1);
-  if (word.endsWith("ing") && word.length >= 6) return word.slice(0, -3);
-  if (word.endsWith("ed") && word.length >= 5) return word.slice(0, -2);
-  return word;
+  let w = word;
+  if (w.length <= 3) return w;
+  if (w.endsWith("ies") && w.length >= 5) w = `${w.slice(0, -3)}y`;
+  else if (w.endsWith("es") && w.length >= 5 && /(?:s|x|z|ch|sh)es$/.test(w)) w = w.slice(0, -2);
+  else if (w.endsWith("s") && !w.endsWith("ss") && w.length >= 4) w = w.slice(0, -1);
+  else if (w.endsWith("ing") && w.length >= 6) w = w.slice(0, -3);
+  else if (w.endsWith("ed") && w.length >= 5) w = w.slice(0, -2);
+  // Safe derivational noun->verb stripping for high-signal pairs like
+  // "collection"<->"collect", "suggestion"<->"suggest", "investment"<->"invest".
+  if (
+    w.length >= 8 &&
+    /(?:ct|pt|nt|st|rt)ion$/.test(w) &&
+    !/(?:question|section|mention|patient|fiction|portion)$/.test(w)
+  ) {
+    w = w.slice(0, -3);
+  } else if (w.length >= 9 && w.endsWith("ment") && !/(?:ement|ament|iment)$/.test(w)) {
+    w = w.slice(0, -4);
+  }
+  return w;
 }
 
 // Standard BM25 over a fixed document set.
