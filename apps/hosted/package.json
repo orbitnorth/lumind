@@ -1,0 +1,13 @@
+{
+  "name": "@lumind/hosted",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Lumind hosted control plane: multi-tenant API + remote MCP over per-project ledgers, Postgres-backed tenancy/keys/usage.",
+  "scripts": {
+    "start": "node src/server.ts"
+  },
+  "dependencies": {
+    "pg": "^8.0.0"
+  }
+}
