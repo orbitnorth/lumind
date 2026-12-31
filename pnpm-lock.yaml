@@ -226,12 +226,18 @@ importers:
       '@huggingface/transformers':
         specifier: ^4.3.2
         version: 4.3.2(@types/node@24.19.5)
+      ai:
+        specifier: ^7.0.0
+        version: 7.1.23(zod@4.6.7)
       gpt-tokenizer:
         specifier: ^4.1.2
         version: 4.1.2
       pg:
         specifier: ^8.0.0
         version: 8.23.1
+      zod:
+        specifier: ^3.25.76 || ^4.1.8
+        version: 4.6.7
 
 packages:
 
