@@ -420,8 +420,16 @@ const CHAT_FILLER_RE = /^(?:(?:hey|hi|hello|yo|oh|wow|haha|hehe|yeah|yep|yup|nop
 
 function isChatFiller(body: string): boolean {
   const b = body.trim();
-  if (b.length < 14) return true;
-  if (b.length <= 55 && CHAT_FILLER_RE.test(b) && !FACT_VALUE_RE.test(b)) return true;
+  if (!b) return true;
+  const hasValue = FACT_VALUE_RE.test(b);
+  if (BOILERPLATE_SENT_RE.test(b) && !hasValue) return true;
+  if (b.length < 14) {
+    // Short sentences are filler ONLY when they look like chat filler and
+    // carry no concrete value. Short factual statements ("I buy milk.")
+    // must survive into the digest.
+    return (CHAT_FILLER_RE.test(b) || BOILERPLATE_SENT_RE.test(b)) && !hasValue;
+  }
+  if (b.length <= 55 && CHAT_FILLER_RE.test(b) && !hasValue) return true;
   return false;
 }
 
@@ -443,7 +451,7 @@ export function extractKeySentences(
   const rawSentences = text
     .split(/(?<=[.!?])\s+|\n+/)
     .map((s) => s.replace(/^[-*•\d.]+\s*/, "").trim())
-    .filter((s) => s.length >= 12 && s.length <= 280);
+    .filter((s) => s.length >= 8 && s.length <= 280);
   if (rawSentences.length === 0) return [];
 
   const scored: { sent: string; score: number; idx: number; hasValue: boolean }[] = [];
@@ -486,7 +494,7 @@ export function extractKeySentences(
       const body = sent.replace(SPEAKER_PREFIX_RE, "").trim();
       if (BOILERPLATE_SENT_RE.test(body) || isChatFiller(body)) continue;
       if (/\?$/.test(body) && /^(?:can you|could you|do you|what(?:'s| is| are)|any (?:tips|ideas|suggestions))\b/i.test(body)) continue;
-      const prefCue = /\b(?:prefer|like|love|enjoy|favorite|hate|avoid|don't like|always|usually|currently|recently|using|bought|got|installed|visited|harvested|working on|trying|experimenting|planning|collect|collection|dr\.|mr\.|ms\.)\b/i.test(body) ? 1.5 : 0;
+      const prefCue = /\b(?:prefer|like|love|enjoy|favorite|hate|avoid|don't like|always|usually|currently|recently|using|buy|bought|paid|pay|got|installed|visited|harvested|working on|trying|experimenting|planning|collect|collection|dr\.|mr\.|ms\.)\b/i.test(body) ? 1.5 : 0;
       const fp = /\b(?:i|i'm|i've|my|we)\b/i.test(body) ? 1 : 0;
       const val = FACT_VALUE_RE.test(body) ? 0.8 : 0;
       if (prefCue + fp + val >= 1.5) {
@@ -496,6 +504,16 @@ export function extractKeySentences(
     if (prefScored.length > 0) {
       prefScored.sort((a, b) => b.score - a.score || a.idx - b.idx);
       return prefScored.slice(0, 1).map((p) => p.sent);
+    }
+    // Fallback: first usable declarative sentence (not filler / boilerplate /
+    // assistant-help question), so a preference question still gets a digest
+    // line when no explicit preference cue matched. [] only if none exists.
+    for (const sent of rawSentences) {
+      const body = sent.replace(SPEAKER_PREFIX_RE, "").trim();
+      if (!body || BOILERPLATE_SENT_RE.test(body) || isChatFiller(body)) continue;
+      if (/\?$/.test(body) && /^(?:can you|could you|do you|what(?:'s| is| are)|any (?:tips|ideas|suggestions)|would you|do you want|shall i|can i|have you|did you|are you)\b/i.test(body)) continue;
+      if (/^(?:would you|do you want|shall i|can i|have you|did you|are you)\b/i.test(body)) continue;
+      return [sent];
     }
     return [];
   }

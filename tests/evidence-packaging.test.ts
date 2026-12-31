@@ -177,3 +177,14 @@ test("packer: drops pure chat sign-offs to preserve budget and renders month/yea
   assert.ok(!packed.context.includes(`"next month"=2023-08-16`), "must not emit misleading exact day for next month");
   lm.close();
 });
+
+test("evidence: short factual sentences survive into Key Facts, filler still excluded", () => {
+  const milkPlan = planQuery("When did I buy milk?");
+  assert.deepEqual(extractKeySentences("I buy milk.", milkPlan, 2, true), ["I buy milk."]);
+  assert.deepEqual(extractKeySentences("I paid $25.", planQuery("How much did I pay?"), 2, true), ["I paid $25."]);
+  assert.deepEqual(extractKeySentences("Will do!", milkPlan, 2, true), []);
+  assert.deepEqual(extractKeySentences("Me too.", milkPlan, 2, true), []);
+  // Preference fallback: no explicit cue, but a usable declarative sentence exists.
+  const picked = extractKeySentences("My desk faces the north window.", planQuery("What do I prefer for my workspace setup?"), 2, true);
+  assert.deepEqual(picked, ["My desk faces the north window."]);
+});
