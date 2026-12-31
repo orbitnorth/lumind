@@ -415,6 +415,15 @@ export function isAspectCovered(lowerText: string, aspect: QueryAspect): boolean
 
 const FACT_VALUE_RE = /(?:\$\s?\d[\d,.]*|\b\d{1,2}:\d{2}\b|\b\d+(?:\.\d+)?\s*(?:days?|weeks?|months?|years?|hours?|minutes?|%|k|km|miles?|dollars?|lbs?|kg|oz|mg|ml)\b|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}|\b\d{1,2}[\/\-]\d{1,2}(?:[\/\-]\d{2,4})?|\b\d+(?:\.\d+)?\b)/i;
 const BOILERPLATE_SENT_RE = /^(?:i(?:'m| am)\s+(?:happy|glad|sorry)\s+to\s+help|sure[!,.]|certainly[!,.]|of course[!,.]|here\s+(?:are|is)\s+(?:a\s+few|some)|let me know if|feel free to|hope this helps|good luck|great question|thank you|thanks[!,.])/i;
+const SPEAKER_PREFIX_RE = /^[A-Z][a-zA-Z'_-]{0,20}:\s*/;
+const CHAT_FILLER_RE = /^(?:(?:hey|hi|hello|yo|oh|wow|haha|hehe|yeah|yep|yup|nope|aww|aw|oh yeah|me too|will do|see ya|take care|sounds? (?:good|great|awesome|exciting|tough|amazing)|that'?s (?:so )?(?:great|awesome|cool|nice|amazing|sweet|exciting|tough)|glad you|you'?re doing|i'?m here for you|you think so|how (?:are|have) you|what'?s up|wassup|long time no see|congrats|have fun|you'?ve helped)\b)/i;
+
+function isChatFiller(body: string): boolean {
+  const b = body.trim();
+  if (b.length < 14) return true;
+  if (b.length <= 55 && CHAT_FILLER_RE.test(b) && !FACT_VALUE_RE.test(b)) return true;
+  return false;
+}
 
 /**
  * Extract the 1-2 highest-signal sentences from a memory block that match the
@@ -440,26 +449,30 @@ export function extractKeySentences(
   const scored: { sent: string; score: number; idx: number; hasValue: boolean }[] = [];
   for (let i = 0; i < rawSentences.length; i++) {
     const sent = rawSentences[i] as string;
-    if (BOILERPLATE_SENT_RE.test(sent)) continue;
+    const body = sent.replace(SPEAKER_PREFIX_RE, "").trim();
+    if (BOILERPLATE_SENT_RE.test(body) || isChatFiller(body)) continue;
     // Skip generic assistant questions offering help ("Would you like me to...?")
-    if (/\?$/.test(sent) && /^(?:would you|do you want|shall i|can i|have you|did you|are you)\b/i.test(sent)) continue;
-    const lower = sent.toLowerCase();
+    if (/\?$/.test(body) && /^(?:would you|do you want|shall i|can i|have you|did you|are you)\b/i.test(body)) continue;
+    // Score against the message body (not the leading "Name:" prefix) so
+    // speaker names don't inflate greetings into fake factual matches.
+    const lower = body.toLowerCase();
     let termHits = 0;
     for (const t of terms) {
       if (termMatchesText(lower, t)) termHits++;
     }
     if (termHits === 0) continue;
-    const hasValue = FACT_VALUE_RE.test(sent);
+    const hasValue = FACT_VALUE_RE.test(body);
     let aspectHits = 0;
     for (const a of plan.aspects) {
       if (aspectMatchScore(lower, a) >= 0.5) aspectHits++;
     }
     // Prefer declarative factual statements over long advice headers ending in ":"
-    const colonPenalty = sent.endsWith(":") ? 1.5 : 0;
-    const lenPenalty = sent.length > 200 ? 0.5 : 0;
-    const firstPersonBonus = /\b(?:i|i'm|i've|i'd|my|we|she|he|they)\b/i.test(sent) ? 0.8 : 0;
+    const colonPenalty = body.endsWith(":") ? 1.5 : 0;
+    const lenPenalty = body.length > 200 ? 0.5 : 0;
+    const firstPersonBonus = /\b(?:i|i'm|i've|i'd|my|we|she|he|they)\b/i.test(body) ? 0.8 : 0;
     const valueBonus = hasValue ? 1.6 : 0;
-    const score = termHits * 1.5 + aspectHits * 1.2 + valueBonus + firstPersonBonus - colonPenalty - lenPenalty;
+    const relTimeBonus = /\b(?:yesterday|today|tomorrow|last\s+(?:week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|\d+\s+(?:days?|weeks?|months?|years?)\s+ago)\b/i.test(body) ? 1.0 : 0;
+    const score = termHits * 1.5 + aspectHits * 1.2 + valueBonus + firstPersonBonus + relTimeBonus - colonPenalty - lenPenalty;
     if (score >= 1.5) {
       scored.push({ sent, score, idx: i, hasValue });
     }
@@ -470,11 +483,12 @@ export function extractKeySentences(
     const prefScored: { sent: string; score: number; idx: number }[] = [];
     for (let i = 0; i < rawSentences.length; i++) {
       const sent = rawSentences[i] as string;
-      if (BOILERPLATE_SENT_RE.test(sent)) continue;
-      if (/\?$/.test(sent) && /^(?:can you|could you|do you|what(?:'s| is| are)|any (?:tips|ideas|suggestions))\b/i.test(sent)) continue;
-      const prefCue = /\b(?:prefer|like|love|enjoy|favorite|hate|avoid|don't like|always|usually|currently|recently|using|bought|got|installed|visited|harvested|working on|trying|experimenting|planning|dr\.|mr\.|ms\.)\b/i.test(sent) ? 1.5 : 0;
-      const fp = /\b(?:i|i'm|i've|my|we)\b/i.test(sent) ? 1 : 0;
-      const val = FACT_VALUE_RE.test(sent) ? 0.8 : 0;
+      const body = sent.replace(SPEAKER_PREFIX_RE, "").trim();
+      if (BOILERPLATE_SENT_RE.test(body) || isChatFiller(body)) continue;
+      if (/\?$/.test(body) && /^(?:can you|could you|do you|what(?:'s| is| are)|any (?:tips|ideas|suggestions))\b/i.test(body)) continue;
+      const prefCue = /\b(?:prefer|like|love|enjoy|favorite|hate|avoid|don't like|always|usually|currently|recently|using|bought|got|installed|visited|harvested|working on|trying|experimenting|planning|collect|collection|dr\.|mr\.|ms\.)\b/i.test(body) ? 1.5 : 0;
+      const fp = /\b(?:i|i'm|i've|my|we)\b/i.test(body) ? 1 : 0;
+      const val = FACT_VALUE_RE.test(body) ? 0.8 : 0;
       if (prefCue + fp + val >= 1.5) {
         prefScored.push({ sent, score: prefCue + fp + val, idx: i });
       }
@@ -483,7 +497,7 @@ export function extractKeySentences(
       prefScored.sort((a, b) => b.score - a.score || a.idx - b.idx);
       return prefScored.slice(0, 1).map((p) => p.sent);
     }
-    return [rawSentences[0] as string];
+    return [];
   }
   if (scored.length === 0) return [];
   scored.sort((a, b) => b.score - a.score || a.idx - b.idx);

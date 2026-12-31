@@ -884,7 +884,7 @@ export function packContext(input: PackInput): PackedContext {
           memId: s.memory.id,
           dateStr,
           sent: sent + includeRes,
-          score: s.score + (termBonusById.get(s.memory.id) ?? 0) + roleBonus + valueBonus + (s.memory.metadata?.observation === true ? 0.4 : s.memory.metadata?.distilled === true ? 0.35 : 0),
+          score: s.score + (termBonusById.get(s.memory.id) ?? 0) + roleBonus + valueBonus + sentTermHits * 0.45 + sentRelBonus + (s.memory.metadata?.observation === true ? 0.4 : s.memory.metadata?.distilled === true ? 0.35 : 0),
           role,
           hasValue,
           orderInMem,
@@ -896,9 +896,9 @@ export function packContext(input: PackInput): PackedContext {
     // in the digest while keeping all assistant blocks below for full support.
     const userFacts = !asksAssistant ? candidates.filter((c) => c.role === "user") : [];
     const poolFacts = userFacts.length >= 2 ? userFacts : candidates;
-    // Pick best sentence per unique memory FIRST (round-robin breadth across
-    // sessions/items), then allow second sentences if digest budget remains.
-    poolFacts.sort((a, b) => a.orderInMem - b.orderInMem || b.score - a.score || a.ts - b.ts || a.refIdx - b.refIdx);
+    // Pick the HIGHEST-SCORING sentence per unique memory FIRST (round-robin
+    // breadth across sessions/items), then allow second sentences if digest budget remains.
+    poolFacts.sort((a, b) => b.score - a.score || a.orderInMem - b.orderInMem || a.ts - b.ts || a.refIdx - b.refIdx);
     const firstPass = new Set<string>();
     const prioritized: DigestCand[] = [];
     const remainder: DigestCand[] = [];
