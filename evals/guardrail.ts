@@ -107,6 +107,7 @@ async function main(): Promise<void> {
   const packLatencies: number[] = [];
   const byCategory: Record<string, CategoryStats> = {};
   const misses: string[] = [];
+  const digestMisses: string[] = [];
 
   for (let ci = 0; ci < cases.length; ci++) {
     const c = cases[ci]!;
@@ -159,6 +160,8 @@ async function main(): Promise<void> {
         : "";
       let caseMissed = 0;
       const missedTags: string[] = [];
+      let caseDigestMissed = 0;
+      const digestMissedTags: string[] = [];
       for (const a of ansIds) {
         totalTurns += 1;
         stats.turns += 1;
@@ -169,6 +172,9 @@ async function main(): Promise<void> {
           if (digest.includes(`| E${pos + 1}]`)) {
             inDigestTotal += 1;
             stats.inDigest += 1;
+          } else {
+            caseDigestMissed += 1;
+            digestMissedTags.push(a.tag);
           }
         } else {
           caseMissed += 1;
@@ -180,6 +186,9 @@ async function main(): Promise<void> {
         stats.fullCaseRecall += 1;
       } else {
         misses.push(`${c.question_id} (${cat}): missed ${caseMissed}/${ansIds.length} [${missedTags.join(",")}] ${c.question.slice(0, 60)}`);
+      }
+      if (caseDigestMissed > 0) {
+        digestMisses.push(`${c.question_id} (${cat}): in pack but not in digest ${caseDigestMissed}/${ansIds.length} [${digestMissedTags.join(",")}] ${c.question.slice(0, 60)}`);
       }
     } finally {
       lm.close();
@@ -217,6 +226,10 @@ async function main(): Promise<void> {
     console.log("  misses:");
     for (const m of misses.slice(0, 20)) console.log(`    - ${m}`);
   }
+  if (digestMisses.length > 0) {
+    console.log("  digest misses (in pack, not in Key Facts):");
+    for (const m of digestMisses.slice(0, 20)) console.log(`    - ${m}`);
+  }
 
   if (writeBaseline) {
     mkdirSync(dirname(writeBaseline), { recursive: true });
@@ -229,6 +242,9 @@ async function main(): Promise<void> {
     const failures: string[] = [];
     if (result.inPackRate + 0.02 < base.inPackRate) {
       failures.push(`inPackRate dropped ${base.inPackRate} -> ${result.inPackRate}`);
+    }
+    if (typeof base.inDigestRate === "number" && result.inDigestRate + 0.02 < base.inDigestRate) {
+      failures.push(`inDigestRate dropped ${base.inDigestRate} -> ${result.inDigestRate} (${result.inDigest} vs baseline ${base.inDigest})`);
     }
     for (const guardCat of ["multi-session", "knowledge-update"]) {
       const bCat = base.byCategory[guardCat];
