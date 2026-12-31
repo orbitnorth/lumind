@@ -735,7 +735,11 @@ async function main(): Promise<void> {
   const cases = limit ? (stratified ? stratifiedSample(allCases, limit) : allCases.slice(0, limit)) : allCases;
   const config = evalConfig();
 
-  const probe = createLumind({ dbPath: ":memory:" });
+  const probe = createLumind({
+    dbPath: ":memory:",
+    embedding: (process.env.LUMIND_EVAL_EMBEDDING as any) || "auto",
+    ...(parsed.embeddingModel ? { embeddingModel: parsed.embeddingModel } : {}),
+  });
   const embedding = probe.embeddingInfo();
   const tokenizer = probe.tokenizerInfo();
   probe.close();
@@ -775,7 +779,12 @@ async function main(): Promise<void> {
     const records: AnswerRecord[] = [];
     for (let i = 0; i < cases.length; i++) {
       const evalCase = cases[i]!;
-      const rec = await runSystem(system, evalCase, config, mode, answerStyle);
+      const rec = await runSystem(system, evalCase, config, mode, answerStyle, {
+        decompose: parsed.decompose,
+        rerank: parsed.rerank,
+        embeddingModel: parsed.embeddingModel,
+        distill: parsed.distill,
+      });
       records.push(rec);
       console.log(`  [${system} ${i + 1}/${cases.length}] ${evalCase.id} ${rec.correct ? "OK" : "XX"}/${rec.goldInContext ? "G" : "-"} ${rec.tokens}t ret=${rec.retrievalMs}ms tot=${rec.latencyMs}ms`);
     }
