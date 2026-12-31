@@ -24,6 +24,7 @@
     "example:support": "node examples/support-agent/index.ts",
     "example:coding": "node examples/coding-agent/index.ts",
     "example:research": "node examples/research-agent/index.ts",
+    "example:vercel-ai": "node examples/vercel-ai-agent/index.ts",
     "mcp": "node packages/mcp/src/server.ts",
     "model:fetch": "node scripts/fetch-embedding-model.mjs",
     "bench": "node scripts/bench.ts",
