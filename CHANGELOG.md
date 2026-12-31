@@ -3,6 +3,17 @@
 All notable changes to Lumind are documented here. Version numbers follow the
 workspace `package.json` version (currently `1.0.0`).
 
+## Unreleased
+
+### Added
+- Hosted beta (`apps/hosted`, `pnpm hosted`): multi-tenant control plane on
+  Postgres with Row-Level Security, hashed scoped API keys with caching,
+  per-project ledgers with per-agent write attribution, REST API delegating
+  to the existing inspector handlers, remote MCP over HTTP with the same 16
+  tools, usage metering with idempotency + quotas (80% warnings, hard caps),
+  Stripe Billing Meter forwarding seam, project erasure, and a hosted
+  dashboard at `/app`. The local SDK remains free forever.
+
 ## 1.0.0
 
 First stable release. Consolidates everything since 0.3.0 behind the same

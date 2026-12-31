@@ -119,6 +119,10 @@ simulated from a disclosed model and E6 is an explicit cost model. Raw numbers a
 - **Optional fact distillation (write-time):** pass `memoryDistiller` to `createLumind()` to store validated atomic child facts linked to the raw source turn (`derived_from` + `distilled_from` edge). Raw turns remain in the ledger; distillation is opt-in and fail-open.
 - **Optional session observer:** pass `sessionObserver` and call `observeSession()` to store one dense, date-grounded observation memory per conversation session (linked via `summarizes_session`). Relative dates are resolved deterministically and copied verbatim — the LLM never does weekday math.
 
+## Hosted (beta)
+
+`pnpm hosted` runs the managed control plane: multi-tenant REST API + remote MCP over Postgres-backed tenants/projects/API keys (RLS-isolated, hashed at rest), per-project ledgers with per-agent attribution, usage metering on writes + compiled tokens, quotas, erasure, and a dashboard at `/app`. The local SDK stays free forever; hosted charges for governance, shared memory and usage — never for reads. See [`apps/hosted/README.md`](apps/hosted/README.md).
+
 ## How it works
 
 ```
