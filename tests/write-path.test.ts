@@ -51,6 +51,14 @@ test("write path: PII is masked by policy and TTL expires reads", async () => {
   clock.advance(2 * 86_400_000);
   const after = await lm.recall({ query: "contact contract", scope: { userId: "u1" } });
   assert.equal(after.length, 0);
+
+  // ISO dates (e.g. 2023-05-07) must never be redacted as phone numbers.
+  const dated = await lm.remember({
+    content: "Event happened on 2023-05-07; callback 415-555-0199.",
+    scope: { userId: "u1" },
+  });
+  assert.match(dated.memory.content, /2023-05-07/);
+  assert.match(dated.memory.content, /\[redacted:phone\]/);
   lm.close();
 });
 

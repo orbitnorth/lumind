@@ -125,6 +125,14 @@ export function scanPii(text: string): PiiMatch[] {
       if (m.index === undefined) continue;
       const start = m.index;
       const end = start + m[0].length;
+      if (type === "phone") {
+        // Never mask ISO/calendar dates (e.g. "2023-05-07" has 8 digits and 10 chars)
+        // or short numeric ranges as phone numbers. Real phone numbers carry >= 10 digits.
+        const val = m[0];
+        if (/^\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2})?)?$/.test(val)) continue;
+        if (/^\d{1,2}-\d{1,2}-\d{4}$/.test(val)) continue;
+        if (val.replace(/\D/g, "").length < 10) continue;
+      }
       if (claimed.some((c) => start < c.end && end > c.start)) continue;
       claimed.push({ start, end });
       matches.push({ type, value: m[0], start, end });
