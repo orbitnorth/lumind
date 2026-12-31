@@ -32,6 +32,8 @@ import {
   answerStyleSystemPrompt,
   contentWords,
   createLumind,
+  createOpenAiDistiller,
+  createOpenAiSessionObserver,
   parseReferenceDate,
   resolveAnswerStyle,
   tokenEstimate,
@@ -106,7 +108,7 @@ const FIXTURE_CASES: EvalCase[] = [
   },
 ];
 
-function parseArgs(argv: string[]): { suite: string; systems: SystemName[]; out: string; data?: string; limit?: number; mode: EvalMode; stratified: boolean; answerStyle?: AnswerStyle; decompose?: "auto" | "off"; rerank?: "off" | "auto" | "local"; embeddingModel?: string; distill?: boolean } {
+function parseArgs(argv: string[]): { suite: string; systems: SystemName[]; out: string; data?: string; limit?: number; mode: EvalMode; stratified: boolean; answerStyle?: AnswerStyle; decompose?: "auto" | "off"; rerank?: "off" | "auto" | "local"; embeddingModel?: string; distill?: boolean; observe?: boolean } {
   const flag = (name: string): string | undefined => {
     const i = argv.indexOf(name);
     return i >= 0 ? argv[i + 1] : undefined;
@@ -133,7 +135,8 @@ function parseArgs(argv: string[]): { suite: string; systems: SystemName[]; out:
   const rerank = (rerankRaw === "off" || rerankRaw === "auto" || rerankRaw === "local") ? (rerankRaw as "off"|"auto"|"local") : undefined;
   const embeddingModel = flag("--embedding-model") ?? undefined;
   const distill = argv.includes("--distill");
-  return { suite, systems, out, data: flag("--data"), limit: limit && Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : undefined, mode, stratified, answerStyle, decompose, rerank, embeddingModel, distill };
+  const observe = argv.includes("--observe");
+  return { suite, systems, out, data: flag("--data"), limit: limit && Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : undefined, mode, stratified, answerStyle, decompose, rerank, embeddingModel, distill, observe };
 }
 
 function flattenContext(value: unknown): string {
@@ -585,7 +588,7 @@ function splitLongText(text: string, maxChars: number): string[] {
   return chunks;
 }
 
-async function runSystem(system: SystemName, evalCase: EvalCase, config: EvalConfig, mode: EvalMode, answerStyle?: AnswerStyle, opts?: { decompose?: "auto"|"off"; rerank?: "off"|"auto"|"local"; embeddingModel?: string; distill?: boolean }): Promise<AnswerRecord> {
+async function runSystem(system: SystemName, evalCase: EvalCase, config: EvalConfig, mode: EvalMode, answerStyle?: AnswerStyle, opts?: { decompose?: "auto"|"off"; rerank?: "off"|"auto"|"local"; embeddingModel?: string; distill?: boolean; observe?: boolean }): Promise<AnswerRecord> {
   // Latency covers only the answering phase (pack/recall + extraction/model), not
   // per-question client setup or ingestion, so systems stay comparable.
   let started = performance.now();
@@ -621,12 +624,20 @@ async function runSystem(system: SystemName, evalCase: EvalCase, config: EvalCon
           minConfidence: 0.55,
         })
       : undefined;
+    const observer = opts?.observe && (process.env.LUMIND_EVAL_ANSWER_KEY || process.env.DEEPSEEK_API_KEY)
+      ? createOpenAiSessionObserver({
+          baseUrl: (process.env.LUMIND_EVAL_ANSWER_URL || process.env.DEEPSEEK_BASE_URL || "https://api.deepseek.com/v1").replace(/\/$/, ""),
+          apiKey: (process.env.LUMIND_EVAL_ANSWER_KEY || process.env.DEEPSEEK_API_KEY || ""),
+          model: (process.env.LUMIND_EVAL_ANSWER_MODEL || "deepseek-chat"),
+        })
+      : undefined;
     const lm = createLumind({
       dbPath: ":memory:",
       embedding: embed,
       ...(opts?.embeddingModel ? { embeddingModel: opts.embeddingModel } : {}),
       ...(opts?.rerank ? { reranker: opts.rerank } : {}),
       ...(distiller ? { memoryDistiller: distiller, distillLimits: { maxPerDay: 5000, maxPerWrite: 1, maxFactsPerMemory: 6, minConfidence: 0.55 } } : {}),
+      ...(observer ? { sessionObserver: observer } : {}),
     });
     try {
       const maxChars = 1800;
@@ -643,6 +654,7 @@ async function runSystem(system: SystemName, evalCase: EvalCase, config: EvalCon
               items.push({ content: part, role: turn.role });
             }
           }
+          const sourceMemoryIds: string[] = [];
           for (let i = 0; i < items.length; i++) {
             const it = items[i]!;
             const metadata: Record<string, unknown> = {
@@ -653,7 +665,19 @@ async function runSystem(system: SystemName, evalCase: EvalCase, config: EvalCon
             };
             if (sess.date) metadata.sessionDate = sess.date;
             if (it.role) metadata.role = it.role;
-            await lm.remember({ content: it.content, scope: { namespace: "eval" }, source: { kind: "chat" }, validAt, metadata });
+            const remembered = await lm.remember({ content: it.content, scope: { namespace: "eval" }, source: { kind: "chat" }, validAt, metadata });
+            sourceMemoryIds.push(remembered.memory.id);
+          }
+          if (observer) {
+            try {
+              await lm.observeSession({
+                sessionId: parent,
+                turns: sess.turns.map((t) => ({ speaker: (t as { speaker?: string }).speaker ?? null, role: t.role ?? null, content: t.content })),
+                referenceDate: sess.date ?? null,
+                scope: { namespace: "eval" },
+                sourceMemoryIds,
+              });
+            } catch { /* fail-closed: observation is optional evidence */ }
           }
         }
       } else {
@@ -784,6 +808,7 @@ async function main(): Promise<void> {
         rerank: parsed.rerank,
         embeddingModel: parsed.embeddingModel,
         distill: parsed.distill,
+        observe: parsed.observe,
       });
       records.push(rec);
       console.log(`  [${system} ${i + 1}/${cases.length}] ${evalCase.id} ${rec.correct ? "OK" : "XX"}/${rec.goldInContext ? "G" : "-"} ${rec.tokens}t ret=${rec.retrievalMs}ms tot=${rec.latencyMs}ms`);

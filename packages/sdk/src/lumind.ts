@@ -56,7 +56,7 @@ import {
   reviewId,
   toVector,
 } from "../../core/src/index.ts";
-import type { QueryDecomposer, QueryDecomposerLimits, Reranker, RerankerChoice, MemoryDistiller, DistillLimits } from "../../core/src/index.ts";
+import type { QueryDecomposer, QueryDecomposerLimits, Reranker, RerankerChoice, MemoryDistiller, DistillLimits, SessionObserver } from "../../core/src/index.ts";
 import type {
   Adapter,
   AdapterHit,
@@ -140,6 +140,8 @@ export type CreateLumindOptions = {
   /** Optional injected LLM distiller (Phase 3). Off by default. */
   memoryDistiller?: MemoryDistiller;
   distillLimits?: DistillLimits;
+  /** Optional injected session observer (LLM summary per session). Off by default; see observeSession(). */
+  sessionObserver?: SessionObserver;
   /**
    * Local bounds. `peerCandidates` caps how many same-scope active memories
    * the write path compares for dedupe/contradiction (default 200); reaching
@@ -362,6 +364,7 @@ export class LumindClient {
   private rerankAlpha: number;
   private memoryDistiller: MemoryDistiller | undefined;
   private distillLimits: Required<DistillLimits>;
+  private sessionObserver: SessionObserver | undefined;
 
   constructor(options: CreateLumindOptions) {
     if (!options || typeof options.dbPath !== "string" || options.dbPath.length === 0) {
@@ -418,6 +421,10 @@ export class LumindClient {
       throw new LumindError("invalid_request", "createLumind: memoryDistiller must be a function");
     }
     this.memoryDistiller = options.memoryDistiller;
+    if (options.sessionObserver !== undefined && typeof options.sessionObserver !== "function") {
+      throw new LumindError("invalid_request", "createLumind: sessionObserver must be a function");
+    }
+    this.sessionObserver = options.sessionObserver;
     const dl = options.distillLimits ?? {};
     this.distillLimits = {
       maxPerWrite: dl.maxPerWrite ?? 1,
@@ -971,6 +978,133 @@ export class LumindClient {
     });
 
     return children;
+  }
+  /**
+   * Summarize one conversation session into a single observation memory via the
+   * injected `sessionObserver` (opt-in, zero network by default). Raw turns are
+   * never modified. Observer failures are fail-closed: no memory is stored, a
+   * `memory.observe_failed` ledger event is appended, and `null` is returned.
+   */
+  async observeSession(input: {
+    sessionId: string;
+    turns: { speaker?: string | null; role?: string | null; content: string }[];
+    referenceDate?: string | null;
+    scope?: Scope;
+    sourceMemoryIds?: string[];
+  }): Promise<Memory | null> {
+    if (!this.sessionObserver) {
+      throw new LumindError("invalid_request", "observeSession: no sessionObserver was configured in createLumind");
+    }
+    if (!input || typeof input.sessionId !== "string" || input.sessionId.trim().length === 0) {
+      throw new LumindError("invalid_request", "observeSession: sessionId must be a non-empty string");
+    }
+    if (!Array.isArray(input.turns) || input.turns.length === 0) {
+      throw new LumindError("invalid_request", "observeSession: turns must be a non-empty array");
+    }
+    const now = this.now();
+    const scope = input.scope ?? {};
+    const referenceDate = input.referenceDate ?? null;
+    const transcript = input.turns
+      .map((t) => `${t.speaker ? `${t.speaker}: ` : t.role ? `${t.role}: ` : ""}${String(t.content ?? "").trim()}`)
+      .filter((line) => line.length > 0)
+      .join("\n")
+      .slice(0, 14_000);
+    let text = "";
+    try {
+      text = (await this.sessionObserver({
+        sessionId: input.sessionId,
+        turns: input.turns,
+        referenceDate,
+        resolvedDates: collectResolvedDateAnchors(transcript, referenceDate),
+      }) ?? "").trim();
+    } catch (err) {
+      this.append("session", input.sessionId, "memory.observe_failed", { message: err instanceof Error ? err.message : String(err) }, now);
+      return null;
+    }
+    if (!text) {
+      this.append("session", input.sessionId, "memory.observe_failed", { message: "observer returned empty text" }, now);
+      return null;
+    }
+    const content = text.slice(0, 2000);
+    const hash = contentHash(content);
+    const id = memoryId(hash, scope, now, 0);
+    const existing = this.getMemory(id);
+    if (existing) return existing;
+    const validAt = (referenceDate ? parseReferenceDate(referenceDate)?.toISOString() : undefined) ?? now;
+    const scores = { ...emptyScores() };
+    scores.quality = qualityScore(scores);
+    const memory: Memory = {
+      id,
+      scope,
+      kind: "episodic",
+      content,
+      contentHash: hash,
+      source: { kind: "chat" },
+      validAt,
+      invalidAt: null,
+      createdAt: now,
+      expiredAt: null,
+      status: "active",
+      sensitivity: "normal",
+      importance: 0.7,
+      metadata: { observation: true, sessionId: input.sessionId, ...(referenceDate ? { sessionDate: referenceDate } : {}) },
+      version: 1,
+      lastUsedAt: null,
+      useCount: 0,
+      legalHold: false,
+      scores,
+      derivedFrom: null,
+    };
+    const [vector] = await this.embedTexts([content]);
+    const sourceIds = (input.sourceMemoryIds ?? []).filter((sid) => typeof sid === "string" && this.getMemory(sid) !== null);
+    inTransaction(this.db, () => {
+      this.db.prepare(
+        `INSERT INTO memories (id, scope_key, scope_json, scope_user_id, scope_agent_id, scope_session_id, scope_org_id,
+         scope_namespace, kind, content, content_hash, source_json, valid_at, invalid_at,
+         created_at, expired_at, status, sensitivity, importance, metadata_json, scores_json,
+         version, last_used_at, use_count, legal_hold, derived_from)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        memory.id,
+        scopeKey(memory.scope),
+        JSON.stringify(memory.scope),
+        memory.scope.userId ?? null,
+        memory.scope.agentId ?? null,
+        memory.scope.sessionId ?? null,
+        memory.scope.orgId ?? null,
+        memory.scope.namespace ?? null,
+        memory.kind,
+        memory.content,
+        memory.contentHash,
+        JSON.stringify(memory.source ?? null),
+        memory.validAt,
+        memory.invalidAt,
+        memory.createdAt,
+        memory.expiredAt,
+        memory.status,
+        memory.sensitivity,
+        memory.importance,
+        JSON.stringify(memory.metadata),
+        JSON.stringify(memory.scores),
+        memory.version,
+        memory.lastUsedAt,
+        memory.useCount,
+        memory.legalHold ? 1 : 0,
+        null,
+      );
+      this.insertVersion(memory, "session-observer", "session observation", now);
+      if (vector) this.storeEmbedding(memory.id, vector, now);
+      try { this.storeMemoryFacts(memory, now); } catch { /* best-effort */ }
+      for (const sid of sourceIds) {
+        try {
+          this.db.prepare("INSERT INTO memory_edges (from_memory, to_memory, relation, reason, created_at) VALUES (?, ?, 'summarizes_session', ?, ?)")
+            .run(memory.id, sid, `observation of session ${input.sessionId}`, now);
+        } catch { /* ignore */ }
+      }
+      this.append("memory", memory.id, "memory.observed", { sessionId: input.sessionId, sourceIds, memoryId: memory.id }, now);
+    });
+    await this.adapterWrite(memory);
+    return memory;
   }
   /**
    * Store a memory and run the write path: policy, dedupe, contradiction check,
