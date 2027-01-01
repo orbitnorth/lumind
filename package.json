@@ -29,7 +29,6 @@
     "model:fetch": "node scripts/fetch-embedding-model.mjs",
     "bench": "node scripts/bench.ts",
     "inspector": "node apps/inspector/server.ts",
-    "hosted": "node apps/hosted/src/server.ts",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

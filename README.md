@@ -121,7 +121,7 @@ simulated from a disclosed model and E6 is an explicit cost model. Raw numbers a
 
 ## Hosted (beta)
 
-`pnpm hosted` runs the managed control plane: multi-tenant REST API + remote MCP over Postgres-backed tenants/projects/API keys (RLS-isolated, hashed at rest), per-project ledgers with per-agent attribution, usage metering on writes + compiled tokens, quotas, erasure, and a dashboard at `/app`. The local SDK stays free forever; hosted charges for governance, shared memory and usage — never for reads. See [`apps/hosted/README.md`](apps/hosted/README.md).
+The managed control plane (multi-tenant REST API + remote MCP over Postgres-backed tenants/projects/API keys, usage metering, quotas, dashboard) lives in the `lumind-web` repo. The local SDK in this repo stays free forever; hosted charges for governance, shared memory and usage — never for reads. Use `createRemoteLumind()` / the remote SDK mode to connect to a hosted deployment.
 
 ## How it works
 
