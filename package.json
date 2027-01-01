@@ -1,6 +1,6 @@
-{
+﻿{
   "name": "lumind-workspace",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "Lumind: inspectable, budgeted, trustworthy memory layer for AI agents",
@@ -45,3 +45,4 @@
     "gpt-tokenizer": "^4.1.2"
   }
 }
+

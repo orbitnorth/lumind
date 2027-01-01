@@ -1,17 +1,20 @@
 # Changelog
 
 All notable changes to Lumind are documented here. Version numbers follow the
-workspace `package.json` version (currently `1.0.0`).
+workspace `package.json` version.
 
 ## Unreleased
 
+## 1.1.0
+
 ### Added
-- Hosted beta control plane (moved to `lumind-web`): multi-tenant REST API +
-  remote MCP over Postgres-backed tenants/projects/API keys with RLS, hashed
-  scoped API keys with caching, per-project ledgers with per-agent write
-  attribution, usage metering with idempotency + quotas (80% warnings, hard
-  caps), Stripe Billing Meter forwarding seam, project erasure, and a hosted
-  dashboard at `/app`. The local SDK remains free forever.
+- SDK 3-mode entry point: local SQLite (`dbPath`), direct Postgres (`postgres` connection string/object, lazy connect), and hosted SaaS via API key (`url` + `apiKey` remote client).
+- Pluggable async `LedgerDb` interface with `SqliteLedgerDb` and `PgLedgerDb` (Postgres-backed ledger with placeholder/SQL translation for core query patterns).
+- `RemoteLumindClient` (`createRemoteLumind`) for hosted Lumind API key usage.
+
+### Changed
+- Hosted beta control plane moved to `lumind-web` (Next.js app routes + internal service) as the SaaS/dashboard home; removed the in-repo `apps/hosted` server.
+- Core SDK read/write path now runs on the async ledger interface (SQLite behavior preserved).
 
 ## 1.0.0
 

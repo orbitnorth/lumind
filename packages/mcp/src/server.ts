@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+﻿#!/usr/bin/env node
 // Minimal MCP server over stdio (newline-delimited JSON-RPC 2.0).
 //
 // No MCP SDK is installed, so this implements the small part of the protocol
@@ -25,7 +25,7 @@ process.stderr.write(
   `lumind-mcp ready (db: ${dbPath}; embedding ${embedding.provider}:${embedding.modelId} ${embedding.dimensions}d; tokens ${tokens.exact ? "exact" : "estimate"}:${tokens.id})\n`,
 );
 
-const SERVER_INFO = { name: "lumind-mcp", version: "1.0.0" };
+const SERVER_INFO = { name: "lumind-mcp", version: "1.1.0" };
 
 type JsonRpcId = string | number | null;
 
@@ -231,3 +231,4 @@ rl.on("close", () => {
   lm.close();
   process.stderr.write("lumind-mcp stdin closed, database closed\n");
 });
+
