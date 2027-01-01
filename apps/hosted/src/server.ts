@@ -88,6 +88,14 @@ const stripeMeters = process.env.STRIPE_METER_WRITES && process.env.STRIPE_METER
 if (stripeKey && !stripeMeters) {
   console.warn("[lumind-hosted] STRIPE_SECRET_KEY set but STRIPE_METER_WRITES/STRIPE_METER_PACKED missing: metering only, no Stripe forwarding");
 }
+const oauthIssuer = process.env.HOSTED_OAUTH_ISSUER;
+const oauthAudience = process.env.HOSTED_OAUTH_AUDIENCE;
+const oauth = oauthIssuer && oauthAudience
+  ? { issuer: oauthIssuer, audience: oauthAudience, jwksUrl: process.env.HOSTED_OAUTH_JWKS_URL || `${oauthIssuer.replace(/\/$/, "")}/.well-known/jwks.json` }
+  : null;
+if (oauth) console.log(`[lumind-hosted] OAuth 2.1 bearer validation enabled (issuer=${oauth.issuer})`);
+else console.log("[lumind-hosted] OAuth 2.1 not configured (API keys only). Set HOSTED_OAUTH_ISSUER + HOSTED_OAUTH_AUDIENCE to enable.");
+
 const service = createHostedService({
   store,
   dataDir: DATA_DIR,
@@ -96,6 +104,7 @@ const service = createHostedService({
   billing: stripeKey && stripeMeters
     ? createStripeMeterForwarder({ secretKey: stripeKey, meters: stripeMeters })
     : undefined,
+  oauth,
 });
 
 const server = createServer((req, res) => {

@@ -16,14 +16,16 @@ charge — multi-agent shared memory is the feature.
   `tenant_id` (+ `project_id`), and Row-Level Security policies keyed on
   `app.tenant_id` (set per transaction by the store) enforce isolation even
   if a query forgets its `WHERE` clause.
-- **Data plane: one ledger per project** (`src/api.ts`). Each project gets a
-  `LumindClient` database file under `HOSTED_DATA_DIR`, so all existing SDK
+- **Data plane (MVP runtime) + PG ledger mirror** (`src/api.ts`, `src/store.ts`): each project gets a
+  `LumindClient` SQLite ledger file under `HOSTED_DATA_DIR`, so all existing SDK
   logic — policy, dedupe, contradiction review, packing, manifests, audit
   bundle, retention — is reused unchanged via the inspector handlers
   (`apps/inspector/api.ts`) and MCP tool dispatch
-  (`packages/mcp/src/tools.ts`). Porting the ledger tables themselves to
-  Postgres is the documented follow-up; the control-plane schema is already
-  Postgres-shaped for that move.
+  (`packages/mcp/src/tools.ts`). Mutations/retrievals are mirrored into
+  Postgres `ledger_*` tables (schema v2, RLS-scoped) for durable control-plane
+  storage/erasure. Full runtime execution on a PG-backed ledger (replacing the
+  per-project SQLite engine) is the next refactor; it requires a pluggable
+  async DB interface in core.
 - **Agent attribution:** an API key may be bound to an agent; writes through
   that key force `scope.agentId` to the bound agent, so shared memory is
   auditable per writer in the inspector.
@@ -69,10 +71,12 @@ Data plane (per-project key): `POST /v1/memories`, `POST /v1/pack`,
 `GET /v1/ledger`, `GET /v1/health`, `GET /v1/usage`, `GET /v1/agents`.
 
 Remote MCP: `POST /mcp` (JSON-RPC, Streamable-HTTP style single endpoint)
-with the **same 16 tools** as the local stdio server. API-key auth today;
-OAuth 2.1 + PKCE for client apps (Claude/Cursor) is the next milestone and
-needs an IdP decision — static keys give scripts/CI auth but no
-login/consent/account-linking flow.
+with the **same 16 tools** as the local stdio server. Auth: Lumind API keys
+(`lm_live_*`) or **OAuth 2.1 bearer JWTs** (resource-server validation) when
+`HOSTED_OAUTH_ISSUER` + `HOSTED_OAUTH_AUDIENCE` (+ optional `HOSTED_OAUTH_JWKS_URL`)
+are set. OAuth tokens must carry `lumind_tenant_id` and `lumind_project_id`
+(and optional `lumind_agent_id`/`scope`) claims; the client-side PKCE/consent
+flow is performed by the external IdP/MCP client.
 
 Public: `GET /healthz`, `GET /status`, dashboard at `/app`.
 

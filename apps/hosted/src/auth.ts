@@ -33,7 +33,11 @@ export type AuthPrincipal = {
   agentId: string | null;
   apiKeyId: string;
   scopes: ApiKeyScope[];
-  record: ApiKeyRecord;
+  /** Present for API-key auth; absent for OAuth bearer tokens. */
+  record?: ApiKeyRecord;
+  /** "api_key" (default) or "oauth". */
+  source?: "api_key" | "oauth";
+  subject?: string;
 };
 
 export class ApiKeyCache {
@@ -129,10 +133,15 @@ export async function authenticate(
   };
 }
 
+export function hasScopeList(scopes: ApiKeyScope[], required: ApiKeyScope): boolean {
+  const need = SCOPE_RANK[required];
+  return scopes.some((s) => SCOPE_RANK[s] >= need);
+}
+
 export function requireScope(principal: AuthPrincipal, required: ApiKeyScope): void {
-  if (!hasScope(principal.record, required)) {
-    throw new LumindError("forbidden", `API key requires the "${required}" scope`, {
-      details: { required, scopes: principal.scopes },
+  if (!hasScopeList(principal.scopes, required)) {
+    throw new LumindError("forbidden", `requires the "${required}" scope`, {
+      details: { required, scopes: principal.scopes, source: principal.source ?? "api_key" },
     });
   }
 }

@@ -27,6 +27,7 @@ import {
   type AuthPrincipal,
 } from "./auth.ts";
 import type { MeterForwarder } from "./billing.ts";
+import { OAuthVerifier, oauthConfigFromEnv, type OAuthConfig } from "./oauth.ts";
 import {
   effectiveQuotas,
   PLAN_QUOTAS,
@@ -55,6 +56,8 @@ export type HostedDeps = {
   adminToken?: string;
   /** Optional billing meter forwarder (e.g. Stripe). Metering works without it. */
   billing?: MeterForwarder;
+  /** OAuth 2.1 resource-server config (JWT bearer tokens). When unset, only API keys are accepted. */
+  oauth?: OAuthConfig | null;
   now?: () => string;
 };
 
@@ -108,6 +111,8 @@ export function createHostedService(deps: HostedDeps) {
   const cache = new ApiKeyCache();
   const clients = new Map<string, LumindClient>();
   const now = deps.now ?? (() => new Date().toISOString());
+  const oauthCfg = deps.oauth === undefined ? oauthConfigFromEnv() : deps.oauth;
+  const oauthVerifier = oauthCfg ? new OAuthVerifier(oauthCfg) : null;
 
   function getClient(project: Project): LumindClient {
     let lm = clients.get(project.id);
@@ -139,11 +144,36 @@ export function createHostedService(deps: HostedDeps) {
   }
 
   async function principal(req: HostedRequest, required: ApiKeyScope, projectId?: string): Promise<AuthPrincipal> {
-    const p = await authenticate(store, cache, extractApiKey(req.headers ?? {}), { now });
+    const token = extractApiKey(req.headers ?? {});
+    let p: AuthPrincipal;
+    if (token && !token.startsWith("lm_") && oauthVerifier) {
+      // OAuth 2.1 bearer token (JWT) — resource-server validation.
+      let v;
+      try {
+        v = await oauthVerifier.verify(token);
+      } catch (err) {
+        throw new LumindError("unauthorized", `invalid OAuth bearer token: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      p = {
+        tenantId: v.tenantId,
+        projectId: v.projectId,
+        agentId: v.agentId,
+        apiKeyId: `oauth:${v.subject}`,
+        scopes: v.scopes,
+        source: "oauth",
+        subject: v.subject,
+      };
+    } else {
+      p = await authenticate(store, cache, token, { now });
+      p.source = "api_key";
+    }
     requireScope(p, required);
     if (projectId && p.projectId !== projectId) {
-      throw new LumindError("forbidden", "API key is not scoped to this project");
+      throw new LumindError("forbidden", "credential is not scoped to this project");
     }
+    // Ensure the project exists and belongs to the tenant (covers OAuth claims).
+    const proj = await store.getProject(p.tenantId, p.projectId);
+    if (!proj || proj.erasedAt) throw new LumindError("not_found", "project not found (or erased)");
     return p;
   }
 
@@ -399,6 +429,12 @@ export function createHostedService(deps: HostedDeps) {
             legalHold: body.legalHold === true,
           });
           await meter(p, "write", { writes: 1 }, idempotencyKeyFor(req, body));
+          // Mirror into PG ledger tables (durable control-plane copy; RLS-scoped).
+          try {
+            const mem = await lm.inspect(result.memory.id);
+            if (mem.memory) await store.putLedgerMemory(p.tenantId, p.projectId, mem.memory);
+            await store.appendLedgerEvent({ tenantId: p.tenantId, projectId: p.projectId, entity: "memory", entityId: result.memory.id, event: result.duplicateOf ? "memory.deduped" : "memory.remembered", payload: { duplicateOf: result.duplicateOf, actor: p.apiKeyId }, actor: p.apiKeyId, atIso: now() });
+          } catch { /* mirror is best-effort; source of truth remains the Lumind ledger */ }
           return json(201, result);
         }
 
@@ -416,6 +452,14 @@ export function createHostedService(deps: HostedDeps) {
             placement: body.placement as never,
           });
           await meter(p, "pack", { packedTokens: packed.tokens }, idempotencyKeyFor(req, body));
+          try {
+            await store.putLedgerRetrieval({
+              tenantId: p.tenantId, projectId: p.projectId, requestId: packed.manifest.requestId,
+              queryHash: packed.manifest.query, budgetTokens: packed.manifest.budget,
+              usedTokens: packed.manifest.used, manifest: packed.manifest, at: now(),
+            });
+            await store.appendLedgerEvent({ tenantId: p.tenantId, projectId: p.projectId, entity: "retrieval", entityId: packed.manifest.requestId, event: "memory.packed", payload: { usedTokens: packed.tokens }, actor: p.apiKeyId, atIso: now() });
+          } catch { /* best-effort mirror */ }
           return json(200, packed);
         }
 
@@ -451,6 +495,10 @@ export function createHostedService(deps: HostedDeps) {
           const reason = optString(body.reason) ?? query.get("reason") ?? "hosted api forget";
           await lm.forget(resourceId, { reason, mode: body.mode === "hard" ? "hard" : "soft" });
           const report = await lm.inspect(resourceId);
+          try {
+            if (report.memory) await store.putLedgerMemory(p.tenantId, p.projectId, report.memory);
+            await store.appendLedgerEvent({ tenantId: p.tenantId, projectId: p.projectId, entity: "memory", entityId: resourceId, event: "memory.forgotten", payload: { reason }, actor: p.apiKeyId, atIso: now() });
+          } catch { /* best-effort mirror */ }
           return json(200, { ok: true, memory: report.memory });
         }
 

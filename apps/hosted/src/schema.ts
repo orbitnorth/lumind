@@ -8,10 +8,16 @@
 // `app.tenant_id` setting that the store sets per transaction, so a query
 // missing its WHERE clause still cannot read another tenant's rows.
 
-export const CONTROL_PLANE_VERSION = 1;
+export const CONTROL_PLANE_VERSION = 2;
 
 export const CONTROL_PLANE_DDL = `
-CREATE EXTENSION IF NOT EXISTS vector;
+-- pgvector is only needed for the future embeddings table; tolerate plain
+-- Postgres (tests/dev) where the extension is unavailable.
+DO $$ BEGIN
+  CREATE EXTENSION IF NOT EXISTS vector;
+EXCEPTION WHEN OTHERS THEN
+  RAISE WARNING 'pgvector extension unavailable, continuing without it';
+END $$;
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY,
@@ -132,11 +138,121 @@ CREATE POLICY api_key_auth_lookup ON api_keys
   USING (current_setting('app.tenant_id', true) IS NULL OR current_setting('app.tenant_id', true) = '');
 `;
 
+/**
+ * Version 1.1: per-project ledger tables on Postgres (mirrored from the
+ * per-project Lumind databases by the API layer — see store.ts). Column
+ * shapes deliberately mirror the SQLite core schema (ISO text timestamps)
+ * so a memory row round-trips losslessly.
+ */
+export const LEDGER_DDL_V2 = `
+CREATE TABLE IF NOT EXISTS ledger_memories (
+  tenant_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  agent_id TEXT,
+  scope_key TEXT NOT NULL,
+  scope_json TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  content TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  source_json TEXT,
+  valid_at TEXT NOT NULL,
+  invalid_at TEXT,
+  created_at TEXT NOT NULL,
+  expired_at TEXT,
+  status TEXT NOT NULL,
+  sensitivity TEXT NOT NULL DEFAULT 'normal',
+  importance REAL NOT NULL DEFAULT 0.5,
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  scores_json TEXT NOT NULL DEFAULT '{}',
+  version INTEGER NOT NULL DEFAULT 1,
+  last_used_at TEXT,
+  use_count INTEGER NOT NULL DEFAULT 0,
+  legal_hold BOOLEAN NOT NULL DEFAULT FALSE,
+  derived_from TEXT,
+  PRIMARY KEY (tenant_id, project_id, id)
+);
+CREATE INDEX IF NOT EXISTS idx_ledger_memories_project_status ON ledger_memories(project_id, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_ledger_memories_agent ON ledger_memories(project_id, agent_id);
+
+CREATE TABLE IF NOT EXISTS ledger_events (
+  tenant_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  seq BIGINT NOT NULL,
+  entity TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  event TEXT NOT NULL,
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  actor TEXT NOT NULL DEFAULT 'hosted',
+  at TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, project_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_ledger_events_entity ON ledger_events(project_id, entity_id, seq);
+
+CREATE TABLE IF NOT EXISTS ledger_reviews (
+  tenant_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  memory_id TEXT NOT NULL,
+  related_id TEXT,
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  proposed_action TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  resolved_at TEXT,
+  resolution TEXT,
+  PRIMARY KEY (tenant_id, project_id, id)
+);
+
+CREATE TABLE IF NOT EXISTS ledger_retrievals (
+  tenant_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  query_hash TEXT NOT NULL,
+  budget_tokens INTEGER NOT NULL,
+  used_tokens INTEGER NOT NULL,
+  manifest_json TEXT NOT NULL,
+  at TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, project_id, request_id)
+);
+
+ALTER TABLE ledger_memories ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ledger_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ledger_reviews ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ledger_retrievals ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS tenant_isolation ON ledger_memories;
+CREATE POLICY tenant_isolation ON ledger_memories
+  USING (tenant_id = current_setting('app.tenant_id', true))
+  WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
+
+DROP POLICY IF EXISTS tenant_isolation ON ledger_events;
+CREATE POLICY tenant_isolation ON ledger_events
+  USING (tenant_id = current_setting('app.tenant_id', true))
+  WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
+
+DROP POLICY IF EXISTS tenant_isolation ON ledger_reviews;
+CREATE POLICY tenant_isolation ON ledger_reviews
+  USING (tenant_id = current_setting('app.tenant_id', true))
+  WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
+
+DROP POLICY IF EXISTS tenant_isolation ON ledger_retrievals;
+CREATE POLICY tenant_isolation ON ledger_retrievals
+  USING (tenant_id = current_setting('app.tenant_id', true))
+  WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
+`;
+
+export const CONTROL_PLANE_MIGRATIONS: Array<{ version: number; name: string; ddl: string }> = [
+  { version: 1, name: "hosted-control-plane-v1", ddl: CONTROL_PLANE_DDL },
+  { version: 2, name: "hosted-ledger-tables-v2", ddl: LEDGER_DDL_V2 },
+];
+
 export type SqlExecutor = {
   query<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<{ rows: T[]; rowCount: number | null }>;
 };
 
-/** Apply a named migration exactly once, under an advisory lock. */
+/** Apply one named migration exactly once, under an advisory lock. */
 export async function runMigration(
   exec: SqlExecutor,
   version: number,
@@ -151,11 +267,7 @@ export async function runMigration(
       [version],
     );
     if (existing.rows.length > 0) return false;
-    if (version === CONTROL_PLANE_VERSION) {
-      await exec.query(ddl);
-    } else {
-      throw new Error(`unknown hosted schema version ${version}`);
-    }
+    await exec.query(ddl);
     await exec.query("INSERT INTO schema_migrations (version, name) VALUES ($1, $2) ON CONFLICT (version) DO NOTHING", [version, name]);
     return true;
   } finally {
@@ -163,12 +275,19 @@ export async function runMigration(
   }
 }
 
-export async function migrateControlPlane(exec: SqlExecutor): Promise<boolean> {
+/** Apply all pending control-plane migrations in version order. Returns applied versions. */
+export async function migrateControlPlane(exec: SqlExecutor): Promise<number[]> {
   await exec.query(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
       version INTEGER PRIMARY KEY,
       name TEXT NOT NULL,
       applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
     )`);
-  return runMigration(exec, CONTROL_PLANE_VERSION, "hosted-control-plane-v1", 728_191, CONTROL_PLANE_DDL);
+  const applied: number[] = [];
+  for (const migration of CONTROL_PLANE_MIGRATIONS) {
+    if (migration.version > CONTROL_PLANE_VERSION) continue;
+    const did = await runMigration(exec, migration.version, migration.name, 728_191 + migration.version, migration.ddl);
+    if (did) applied.push(migration.version);
+  }
+  return applied;
 }
