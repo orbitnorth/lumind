@@ -1,0 +1,8 @@
+﻿{
+  "name": "lumind-agent-demos",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "lumind": "^1.1.1"
+  }
+}
