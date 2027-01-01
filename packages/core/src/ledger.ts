@@ -27,6 +27,11 @@ export class SqliteLedgerDb implements LedgerDb {
     this.nativeSync = db;
   }
 
+  /** Backward-compat: expose native prepare() so code/tests that poked lm.db.prepare() still work. */
+  prepare(sql: string) {
+    return this.nativeSync.prepare(sql);
+  }
+
   async run(sql: string, ...params: unknown[]): Promise<RunResult> {
     const r = this.nativeSync.prepare(sql).run(...(params as Parameters<ReturnType<DatabaseSync["prepare"]>["run"]>));
     return { changes: Number((r as any).changes ?? 0), lastInsertRowid: (r as any).lastInsertRowid };
