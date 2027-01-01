@@ -3,7 +3,7 @@
 <p align="center">
   <strong>Inspectable, budgeted memory for AI agents.</strong><br/>
   An append-only ledger, a context compiler with a manifest for every read, and an MCP server.
-  Local-first TypeScript.
+  Local-first TypeScript, with direct Postgres and hosted modes.
 </p>
 
 <p align="center">
@@ -47,11 +47,25 @@ pnpm add lumind
 
 ```ts
 import { createLumind } from "lumind";
-import { createSqliteAdapter } from "lumind/adapters/sqlite";
+
+// Local SQLite (embedded, single-process)
+const local = createLumind({ dbPath: "./memory.db" });
+
+// Direct Postgres / pgvector ledger (lazy-connect)
+const pg = createLumind({
+  postgres: process.env.DATABASE_URL!,
+  // optional: tenantId/projectId for hosted-style multi-tenant scoping
+});
+
+// Hosted SaaS (Lumind API key from the lumind-web dashboard)
+const hosted = createLumind({
+  url: process.env.LUMIND_URL!,
+  apiKey: process.env.LUMIND_API_KEY!,
+});
 ```
 
-Published on npm as [`lumind`](https://www.npmjs.com/package/lumind) (1.0.0). You can still run it
-from source: `pnpm install`, then `pnpm test` / `pnpm inspector`.
+Published on npm as [`lumind`](https://www.npmjs.com/package/lumind). You can also run from source:
+`pnpm install`, then `pnpm test` / `pnpm inspector`.
 
 | Package | Status | What it is |
 | ------- | ------ | ---------- |
@@ -121,7 +135,20 @@ simulated from a disclosed model and E6 is an explicit cost model. Raw numbers a
 
 ## Hosted (beta)
 
-The managed control plane (multi-tenant REST API + remote MCP over Postgres-backed tenants/projects/API keys, usage metering, quotas, dashboard) lives in the `lumind-web` repo. The local SDK in this repo stays free forever; hosted charges for governance, shared memory and usage — never for reads. Use `createRemoteLumind()` / the remote SDK mode to connect to a hosted deployment.
+Hosted Lumind SaaS lives in the **`lumind-web`** repo, not in this repo. This repo contains the local SDK/core/adapters/MCP/inspector; there is no `apps/hosted` here.
+
+Connect to a hosted deployment with the same entry point using an API key from the lumind-web dashboard:
+
+```ts
+import { createLumind } from "lumind";
+
+const lm = createLumind({
+  url: process.env.LUMIND_URL!,
+  apiKey: process.env.LUMIND_API_KEY!, // from lumind-web dashboard
+});
+```
+
+`createRemoteLumind({ url, apiKey })` is also available when you want the remote client type directly. The local SDK in this repo stays free; hosted charges for governance, shared memory, and usage - not for reads.
 
 ## How it works
 
@@ -135,7 +162,7 @@ write:  content ──► policy (scope, TTL, PII mask) ──► exact content 
                   contradiction rules + embedding gate ──► edge + review item (never auto-invalidate)
                      │
                      ▼
-                  SQLite ledger (append-only events + current-state rows) ──► adapter mirror (optional)
+                  Ledger (append-only events + current-state rows: SQLite or Postgres) ──► adapter mirror (optional)
 
 read:   ledger rows ──► BM25 + embedding retrieval ──► conditional RRF
                      ──► quota sections (pinned / relevant / recent)
@@ -147,10 +174,16 @@ retain: utility = recency + quality-gated frequency + importance ──► simul
 
 ## Use the SDK
 
+Pick a mode with the same `createLumind()` entry point:
+
+- `createLumind({ dbPath })` - local SQLite ledger (embedded, local-first).
+- `createLumind({ postgres })` - direct Postgres/pgvector ledger (lazy-connect; accepts a connection string or `{ connectionString, pool }`).
+- `createLumind({ url, apiKey })` - hosted Lumind SaaS client (API key from the lumind-web dashboard).
+
 ```ts
 import { createLumind } from "lumind"; // from source: "./packages/sdk/src/index.ts"
 
-const lm = createLumind({ dbPath: "./memory.db" });
+const lm = createLumind({ dbPath: "./memory.db" }); // local SQLite mode
 
 const { memory } = await lm.remember({
   content: "Customer prefers invoices by email.",
@@ -193,7 +226,7 @@ override the defaults, and `LUMIND_MODEL_CACHE` moves the cache.
 | ---- | ---------- |
 | `apps/inspector/` | Local memory inspector: `node:http` JSON API + one static page with hash-routed screens (`pnpm inspector`) |
 | `packages/core/` | Types, SQLite ledger, policy engine, scorers, contradiction check, quota packer, manifest, retention simulation, embedding providers and tokenizer |
-| `packages/sdk/` | `createLumind({ dbPath, adapter?, clock?, policy?, cost?, embedding?, tokenizer?, contradictionJudge?, judgeLimits? })` with `remember`, `recall`, `pack`, `inspect`, `forget`, `review`, `resolveReview`, `simulateRetention`, `reembed`, `embeddingStatus`, `list`, `ledger`, `get`, `history`, `redact`, `health`, `export` |
+| `packages/sdk/` | `createLumind(...)` in 3 modes: local SQLite (`dbPath`), direct Postgres (`postgres`), hosted SaaS (`url` + `apiKey`); surface: `remember`, `recall`, `pack`, `inspect`, `forget`, `review`, `resolveReview`, `simulateRetention`, `reembed`, `embeddingStatus`, `list`, `ledger`, `get`, `history`, `redact`, `health`, `export` |
 | `packages/adapters/` | Adapter contract + reusable contract suite, in-memory reference adapter, SQLite adapter, pgvector adapter (`lumind/adapters/pgvector`, `pg` optional peer) |
 | `packages/mcp/` | MCP server over stdio exposing 16 memory tools (remember/recall/pack/forget/inspect/review/health/retention/ledger/manifest/audit/projection), plus `memory_pack`/`memory_review` prompts and `lumind://ledger` / `lumind://health` resources |
 | `evals/` | Eval harness (`pnpm eval`): fixture smoke suite plus a file-based suite with a full-context baseline, per-question files and a labelled offline answerer stand-in |
@@ -389,7 +422,7 @@ still override it for the session.
 
 | Piece | Status |
 | ----- | ------ |
-| SQLite ledger, append-only events, versions, reviews, retrieval log | **Real** (`node:sqlite`, file-backed) |
+| Ledger (append-only events, versions, reviews, retrieval log) | **Real** (SQLite file-backed via `node:sqlite`; Postgres-backed ledger for `postgres` mode) |
 | Scope isolation, TTL expiry, legal hold, PII masking | **Real** (regex PII, policy-driven) |
 | Exact-hash dedupe | **Real** |
 | MinHash near-duplicate score | **Real algorithm** over token 3-shingles |
@@ -404,7 +437,8 @@ still override it for the session.
 | MCP transport and tools | **Real** minimal protocol subset over stdio |
 | Web inspector | **Real** `node:http` server + vanilla UI rendering actual SDK responses; no mocked data |
 | pgvector adapter | **Real** optional projection (`lumind/adapters/pgvector`, `pg` peer dep): SQL scope/kind filters, HNSW cosine index; contract suite runs when `LUMIND_TEST_PGVECTOR_URL` is set (see `docker-compose.pgvector.yml`), skipped otherwise |
-| Mem0 adapters, hosted API, dashboard | **Not in this MVP** |
+| Mem0 adapters | **Not in this MVP** |
+| Hosted SaaS control plane / dashboard | **Lives in `lumind-web`** (not in this repo); connect from this SDK with `createLumind({ url, apiKey })` |
 
 ## Tests
 
@@ -455,14 +489,15 @@ is cached.
   economics can invert per configuration.
 - `hybrid: "auto"` uses a score floor to decide between BM25, vector and RRF - a heuristic, not a
   per-corpus quality evaluation.
-- The SQLite ledger is single-process (`busy_timeout` set; one writer). Scope filters push down to
-  SQL on normalized columns with per-scope indexes, but ranking still scans the active set in JS
-  (no ANN index in the ledger): `pnpm bench` measures warm pack medians of ~0.2s at 1k memories,
-  ~1.1s at 10k, and ~13s at 100k on this machine (hash embedder, synthetic contents). Writes
-  compare at most `limits.peerCandidates` same-scope peers (default 200; a hit is reported on the
-  result and in the ledger, never silent). The pgvector adapter pushes search-side scope/kind
-  filters and cosine ANN into SQL. Adapters search with an injected embedder when one is
-  supplied, otherwise the labelled hashed n-gram stand-in.
+- In SQLite mode (`dbPath`), the ledger is single-process (`busy_timeout` set; one writer). Scope
+  filters push down to SQL on normalized columns with per-scope indexes, but ranking still scans
+  the active set in JS (no ANN index in the ledger): `pnpm bench` measures warm pack medians of
+  ~0.2s at 1k memories, ~1.1s at 10k, and ~13s at 100k on this machine (hash embedder, synthetic
+  contents). Writes compare at most `limits.peerCandidates` same-scope peers (default 200; a hit is
+  reported on the result and in the ledger, never silent). Direct Postgres mode (`postgres`) uses a
+  Postgres-backed ledger (lazy-connect); the pgvector adapter pushes search-side scope/kind filters
+  and cosine ANN into SQL. Adapters search with an injected embedder when one is supplied,
+  otherwise the labelled hashed n-gram stand-in.
 - The MCP server implements only the protocol subset it needs (initialize, ping, tools, prompts,
   resources) and has no auth; it is a local stdio server.
 - The contradiction judge is opt-in and injected by the caller (`contradictionJudge` in
