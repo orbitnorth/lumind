@@ -7,6 +7,7 @@ export * from "./embeddings.ts";
 export * from "./ids.ts";
 export * from "./db.ts";
 export * from "./ledger.ts";
+export * from "./pg-ledger.ts";
 export * from "./scorers.ts";
 export * from "./contradiction.ts";
 export * from "./policy.ts";

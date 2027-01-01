@@ -10,6 +10,9 @@
 
 import { existsSync, statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import { SqliteLedgerDb, type LedgerDb } from "./ledger.ts";
+export type { LedgerDb, RunResult } from "./ledger.ts";
+export { SqliteLedgerDb } from "./ledger.ts";
 
 export type LedgerEvent = {
   entity: string;
@@ -323,12 +326,10 @@ export function migrateLedger(db: DatabaseSync, dbPath?: string): number[] {
     for (const migration of pending) {
       migration.up(db);
       db.exec(`PRAGMA user_version = ${migration.version}`);
-      appendLedger(db, {
-        entity: "schema",
-        entityId: `v${migration.version}`,
-        event: "schema.migrated",
-        payload: { from, to: migration.version, name: migration.name },
-      });
+      db.prepare(
+        `INSERT INTO ledger_events (entity, entity_id, event, payload_json, actor, at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run("schema", `v${migration.version}`, "schema.migrated", JSON.stringify({ from, to: migration.version, name: migration.name }), "sdk", new Date().toISOString());
       applied.push(migration.version);
     }
     db.exec("COMMIT");
@@ -360,8 +361,26 @@ export function appendLedger(db: DatabaseSync, event: LedgerEvent): void {
   );
 }
 
+export async function appendLedgerAsync(db: LedgerDb, event: LedgerEvent): Promise<void> {
+  await db.run(
+    `INSERT INTO ledger_events (entity, entity_id, event, payload_json, actor, at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    event.entity,
+    event.entityId,
+    event.event,
+    JSON.stringify(event.payload ?? {}),
+    event.actor ?? "sdk",
+    event.at ?? new Date().toISOString(),
+  );
+}
+
 export function countBy(db: DatabaseSync, sql: string, ...args: (string | number | null)[]): number {
   const row = db.prepare(sql).get(...args) as { n: number | bigint } | undefined;
+  return row ? Number(row.n) : 0;
+}
+
+export async function countByAsync(db: LedgerDb, sql: string, ...args: (string | number | null)[]): Promise<number> {
+  const row = await db.get<{ n: number | bigint }>(sql, ...args);
   return row ? Number(row.n) : 0;
 }
 
