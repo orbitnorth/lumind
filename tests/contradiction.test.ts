@@ -44,7 +44,7 @@ test("contradiction: review is created, both memories stay active, pack suppress
   assert.ok(review);
   await lm.resolveReview(review.id, "supersede", { reason: "confirmed by the owner" });
   assert.equal((await lm.inspect(old.memory.id)).memory.status, "superseded");
-  lm.close();
+  await lm.close();
 });
 
 test("contradiction: suppression can be turned off per pack", async () => {
@@ -59,7 +59,7 @@ test("contradiction: suppression can be turned off per pack", async () => {
   });
   assert.ok(packed.context.includes("30 seconds"));
   assert.ok(packed.context.includes("5 seconds"));
-  lm.close();
+  await lm.close();
 });
 
 test("contradiction: catches common value-slot updates (review-only heuristic)", () => {

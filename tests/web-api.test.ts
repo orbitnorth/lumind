@@ -60,7 +60,7 @@ test("web api: list, pack, detail, forget and ledger go through the SDK", async 
   assert.equal(badPack.status, 400);
   const noRoute = await handleApi(lm, { method: "GET", path: "/api/nope", now });
   assert.equal(noRoute.status, 404);
-  lm.close();
+  await lm.close();
 });
 
 test("web api: parseScopeText accepts only known scope keys", () => {
@@ -76,7 +76,7 @@ test("web api: scenario endpoint returns real steps and a pack", async () => {
   const body = result.json as { steps: { title: string }[]; pack: { tokens: number } | null };
   assert.ok(body.steps.length >= 4);
   assert.ok(body.pack);
-  lm.close();
+  await lm.close();
 });
 
 test("web api: /api/agents reports agent and scope counts, /api/reviews lists items", async () => {
@@ -114,7 +114,7 @@ test("web api: /api/agents reports agent and scope counts, /api/reviews lists it
   const agentsAgain = await handleApi(lm, { method: "GET", path: "/api/agents", now });
   const withReview = agentsAgain.json as { agents: { name: string; openReviews: number }[] };
   assert.ok((withReview.agents.find((a) => a.name === "support")?.openReviews ?? 0) >= 1);
-  lm.close();
+  await lm.close();
 });
 
 test("web api: health endpoint and review resolution (reason required)", async () => {
@@ -165,5 +165,5 @@ test("web api: health endpoint and review resolution (reason required)", async (
   });
   assert.equal(resolved.status, 200);
   assert.equal((await lm.inspect(old.memory.id)).memory.status, "superseded");
-  lm.close();
+  await lm.close();
 });

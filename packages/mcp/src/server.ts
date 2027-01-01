@@ -105,7 +105,7 @@ async function resourceText(uri: string): Promise<string | null> {
     return JSON.stringify(await lm.ledger({ limit: 500 }), null, 2);
   }
   if (uri === "lumind://health") {
-    return JSON.stringify(lm.health(), null, 2);
+    return JSON.stringify(await lm.health(), null, 2);
   }
   return null;
 }

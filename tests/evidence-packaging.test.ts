@@ -15,7 +15,7 @@ test("packer: evidence tags and structured signals", async () => {
   assert.ok(sig, "signals extracted");
   assert.ok(Array.isArray(sig.dates) && sig.dates.length >= 1, "date signal");
   assert.ok(Array.isArray(sig.numbers) && sig.numbers.includes("5"), "number signal");
-  lm.close();
+  await lm.close();
 });
 
 test("packer: Key Facts digest distills chronological query-matched sentences above raw blocks", async () => {
@@ -43,7 +43,7 @@ test("packer: Key Facts digest distills chronological query-matched sentences ab
   assert.ok(idxOld >= 0 && idxNew >= 0, "both times distilled into Key Facts");
   assert.ok(idxOld < idxNew, "older fact emitted before newer update in Key Facts");
   assert.ok(packed.tokens <= 600, "strictly respects budget");
-  lm.close();
+  await lm.close();
 });
 
 test("packer: BM25 inflection matching and round-robin Key Facts for multi-session counts", async () => {
@@ -83,7 +83,7 @@ test("packer: BM25 inflection matching and round-robin Key Facts for multi-sessi
   assert.ok(digest.includes("$40"), "bike lights $40 in digest");
   assert.ok(digest.includes("$25"), "chain replacement $25 in digest");
   assert.ok(packed.tokens <= 800, "strictly respects budget");
-  lm.close();
+  await lm.close();
 });
 
 test("evidence: extractKeySentences skips speaker-prefix greetings and pure chat filler", () => {
@@ -125,7 +125,7 @@ test("packer: Key Facts digest surfaces highest-scoring sentence with resolved d
   const digest = packed.context.split("## Primary Evidence")[0] ?? "";
   assert.ok(digest.includes("2023-03-20"), `expected resolved date 2023-03-20 in digest:\n${digest}`);
   assert.ok(!/Hey Audrey|Will do/i.test(digest), `digest should exclude chat greetings:\n${digest}`);
-  lm.close();
+  await lm.close();
 });
 
 test("text & evidence: derivational stem matching connects collect<->collection without mangling stopwords", () => {
@@ -175,7 +175,7 @@ test("packer: drops pure chat sign-offs to preserve budget and renders month/yea
   assert.ok(!packed.context.includes("Take care and have a good one"), "farewell must be excluded from pack");
   assert.ok(packed.context.includes(`"next month"=2023-08 (month)`), `expected month-level precision:\n${packed.context}`);
   assert.ok(!packed.context.includes(`"next month"=2023-08-16`), "must not emit misleading exact day for next month");
-  lm.close();
+  await lm.close();
 });
 
 test("evidence: short factual sentences survive into Key Facts, filler still excluded", () => {
@@ -205,7 +205,7 @@ test("packer: factual temporal closer is not dropped as a sign-off", async () =>
   const packed = await lm.pack({ query: "When will I see Alex?", scope, budgetTokens: 400 });
   assert.ok(packed.context.includes("See you tomorrow"), `temporal closer must be packed:\n${packed.context}`);
   assert.ok(!packed.context.includes("Bye for now"), `pure sign-off must still be dropped:\n${packed.context}`);
-  lm.close();
+  await lm.close();
 });
 
 test("packer: Key Facts digest keeps one fact per session under a tight budget", async () => {
@@ -228,5 +228,5 @@ test("packer: Key Facts digest keeps one fact per session under a tight budget",
   for (const word of ["sneaker", "jerseys", "vinyl records"]) {
     assert.ok(digest.includes(word), `digest must include ${word}:\n${digest}`);
   }
-  lm.close();
+  await lm.close();
 });

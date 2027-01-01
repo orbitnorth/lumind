@@ -35,5 +35,5 @@ test("P4: attribute facts temporally invalidate while entity mentions stay activ
   assert.equal(mentions.length, 2, "both entity mentions stored");
   assert.ok(mentions.every((m) => m.invalid_at === null), "entity mentions are never invalidated by later mentions");
 
-  lm.close();
+  await lm.close();
 });

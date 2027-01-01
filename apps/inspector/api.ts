@@ -281,7 +281,7 @@ async function listAgents(lm: LumindClient, now: () => string): Promise<ApiRespo
 async function getHealth(lm: LumindClient, query: URLSearchParams): Promise<ApiResponse> {
   const scope = parseScopeText(query.get("scope"));
   return json(200, {
-    health: lm.health(scope),
+    health: await lm.health(scope),
     embedding: lm.embeddingInfo(),
     tokenizer: lm.tokenizerInfo(),
     scope: scope ?? null,

@@ -61,8 +61,8 @@ test("tokenizer: the manifest reports tokenizer counts exactly and enforces them
   const estPack = await estimated.pack({ query: "estimate fallback", scope: { userId: "u" }, budgetTokens: 30 });
   assert.equal(estPack.manifest.tokenizer.exact, false);
   assert.equal(estPack.manifest.used, Math.max(1, Math.ceil(estPack.context.length / 4)));
-  estimated.close();
-  lm.close();
+  await estimated.close();
+  await lm.close();
 });
 
 // ---------------------------------------------------------------- embedding
@@ -128,11 +128,11 @@ test("embedding: model change leaves old vectors stored and reembed migrates the
     });
     const texts = ["Acme is on the Enterprise plan.", "Invoices go to billing@acme.example.", "The contract renews in May."];
     for (const content of texts) await old.remember({ content, scope: { orgId: "acme" } });
-    const before = old.embeddingStatus();
+    const before = await old.embeddingStatus();
     assert.equal(before.modelId, "hash-test-v1");
     assert.equal(before.current, 3);
     assert.equal(before.stale, 0);
-    old.close();
+    await old.close();
 
     const changed = createLumind({
       dbPath,
@@ -140,7 +140,7 @@ test("embedding: model change leaves old vectors stored and reembed migrates the
       embedding: new HashEmbeddingProvider({ modelId: "hash-test-v2" }),
       tokenizer: "o200k",
     });
-    const stale = changed.embeddingStatus();
+    const stale = await changed.embeddingStatus();
     assert.equal(stale.modelId, "hash-test-v2");
     assert.equal(stale.current, 0);
     assert.equal(stale.stale, 3, "old-model vectors are kept, keyed by model id");
@@ -150,7 +150,7 @@ test("embedding: model change leaves old vectors stored and reembed migrates the
     assert.equal(report.embedded, 3);
     assert.equal(report.skipped, 0);
     assert.deepEqual(report.fromModels, ["hash-test-v1"]);
-    const after = changed.embeddingStatus();
+    const after = await changed.embeddingStatus();
     assert.equal(after.current, 3);
     assert.equal(after.stale, 3);
     assert.equal(after.missing, 0);
@@ -162,12 +162,12 @@ test("embedding: model change leaves old vectors stored and reembed migrates the
     // A forced re-run recomputes; pruning removes the old model's rows.
     const forced = await changed.reembed({ force: true, pruneStale: true });
     assert.equal(forced.embedded, 3);
-    assert.equal(changed.embeddingStatus().stale, 0);
+    assert.equal((await changed.embeddingStatus()).stale, 0);
 
     // Retrieval still works after the migration.
     const hits = await changed.recall({ query: "enterprise plan", scope: { orgId: "acme" }, k: 3 });
     assert.ok(hits.length > 0);
-    changed.close();
+    await changed.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

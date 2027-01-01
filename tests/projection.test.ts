@@ -45,14 +45,14 @@ test("projection: verify detects drift and reindex repairs it", async () => {
   assert.ok(fixed2.deleted >= 1);
   const after2 = await lm.verifyProjection({ scope });
   assert.equal(after2.ok, true);
-  lm.close();
+  await lm.close();
 });
 
 test("projection: reindex requires adapter", async () => {
   const lm = createLumind({ dbPath: ":memory:" });
   await assert.rejects(() => lm.reindexAdapter(), /no adapter configured/);
   await assert.rejects(() => lm.verifyProjection(), /no adapter configured/);
-  lm.close();
+  await lm.close();
 });
 test("projection: mirror failure is recorded in ledger (source of truth preserved)", async () => {
   const adapter = createInMemoryAdapter();
@@ -69,5 +69,5 @@ test("projection: mirror failure is recorded in ledger (source of truth preserve
   assert.equal(memories[0].content, "will drift");
   const events = await lm.ledger({ limit: 50 });
   assert.ok(events.some((e) => e.event === "projection.sync_failed" && e.payload.op === "write"));
-  lm.close();
+  await lm.close();
 });

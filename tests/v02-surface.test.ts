@@ -30,14 +30,14 @@ test("migrations: a 0.1.0 database (user_version 0) upgrades in place, keeps dat
   try {
     const v1 = createLumind({ dbPath, clock: fixedClock().now });
     const stored = await v1.remember({ content: "Migration fixture memory.", scope: { userId: "u1" } });
-    v1.close();
+    await v1.close();
 
     // Simulate a database written by 0.1.0: tables present, version unstamped,
     // and no migration event (0.1.0 knew nothing of schema versions).
     const raw = new DatabaseSync(dbPath);
     raw.exec("PRAGMA user_version = 0");
     raw.prepare("DELETE FROM ledger_events WHERE event = 'schema.migrated'").run();
-    raw.close();
+    await raw.close();
 
     const v2 = createLumind({ dbPath, clock: fixedClock().now });
     const after = await v2.get(stored.memory.id);
@@ -53,7 +53,7 @@ test("migrations: a 0.1.0 database (user_version 0) upgrades in place, keeps dat
     assert.ok(migrations.some((e) => (e.payload as { name?: string; to?: number }).name === "graph-episodes-entities" && (e.payload as { to?: number }).to === 4));
     assert.ok(migrations.some((e) => (e.payload as { name?: string; to?: number }).name === "distilled-derived-from-link" && (e.payload as { to?: number }).to === 5));
 
-    v2.close();
+    await v2.close();
     const backups = existsSync(`${dbPath}.pre-v0-schema-v5.bak`);
     assert.equal(backups, true, "a pre-migration backup copy exists next to the database");
 
@@ -64,7 +64,7 @@ test("migrations: a 0.1.0 database (user_version 0) upgrades in place, keeps dat
       if ((JSON.parse(line) as { event: string }).event === "schema.migrated") count++;
     }
     assert.equal(count, 5);
-    v3.close();
+    await v3.close();
   } finally {
     cleanupDir(dir);
   }
@@ -111,7 +111,7 @@ test("sdk surface: get, history, redact, health and export", async () => {
   const again = await lm.redact(r.memory.id);
   assert.equal(again.version, redacted2.version);
 
-  const health = lm.health({ userId: "u1" });
+  const health = await lm.health({ userId: "u1" });
   assert.equal(health.total, 1);
   assert.equal(health.byStatus.active, 1);
   assert.equal(health.pii, 0);
@@ -120,7 +120,7 @@ test("sdk surface: get, history, redact, health and export", async () => {
   assert.equal(health.embedding.fallback, true);
   assert.match(health.embedding.modelId, /hash/i);
   assert.ok(health.warnings.some((w) => /hash embedding fallback is active/i.test(w)));
-  assert.equal(lm.health({ userId: "nobody" }).total, 0);
+  assert.equal((await lm.health({ userId: "nobody" })).total, 0);
 
   // Export streams the whole ledger as JSONL, including the migration stamp.
   const events: Record<string, unknown>[] = [];
@@ -136,7 +136,7 @@ test("sdk surface: get, history, redact, health and export", async () => {
     },
     (err: unknown) => err instanceof LumindError && err.code === "invalid_request",
   );
-  lm.close();
+  await lm.close();
 });
 
 test("judge: confirms, clears, fails closed, and respects caps (review-only)", async () => {
@@ -164,7 +164,7 @@ test("judge: confirms, clears, fails closed, and respects caps (review-only)", a
   const confirmEvents: Record<string, unknown>[] = [];
   for await (const line of confirming.export()) confirmEvents.push(JSON.parse(line) as Record<string, unknown>);
   assert.ok(confirmEvents.some((e) => e.event === "memory.contradiction_judged"));
-  confirming.close();
+  await confirming.close();
 
   // Clearing judge: rules candidate dropped entirely, no review item.
   const clearing = createLumind({
@@ -176,7 +176,7 @@ test("judge: confirms, clears, fails closed, and respects caps (review-only)", a
   const cleared = await clearing.remember({ content: "Customer prefers invoices by Slack.", scope: { userId: "u1" } });
   assert.equal(cleared.contradictions.length, 0);
   assert.equal(cleared.reviewItems.filter((r) => r.kind === "contradiction").length, 0);
-  clearing.close();
+  await clearing.close();
 
   // Throwing judge: fail closed - the rules candidate and review survive.
   const failing = createLumind({
@@ -193,7 +193,7 @@ test("judge: confirms, clears, fails closed, and respects caps (review-only)", a
   const failEvents: Record<string, unknown>[] = [];
   for await (const line of failing.export()) failEvents.push(JSON.parse(line) as Record<string, unknown>);
   assert.ok(failEvents.some((e) => e.event === "memory.contradiction_judge_failed"));
-  failing.close();
+  await failing.close();
 
   // Per-day cap of zero: the judge is never called, rules candidate kept.
   let cappedCalls = 0;
@@ -210,7 +210,7 @@ test("judge: confirms, clears, fails closed, and respects caps (review-only)", a
   const cappedResult = await capped.remember({ content: "Customer prefers invoices by Slack.", scope: { userId: "u1" } });
   assert.equal(cappedCalls, 0);
   assert.equal(cappedResult.contradictions.length, 1);
-  capped.close();
+  await capped.close();
 
   // Requesting the judge with none configured is an explicit error, no write.
   const noJudge = createLumind({ dbPath: ":memory:" });
@@ -219,7 +219,7 @@ test("judge: confirms, clears, fails closed, and respects caps (review-only)", a
     (err: unknown) => err instanceof LumindError && err.code === "invalid_request",
   );
   assert.equal((await noJudge.list({ scope: { userId: "u1" } })).length, 0);
-  noJudge.close();
+  await noJudge.close();
 });
 
 test("eval harness: fixture suite writes a report and per-question files", { timeout: 60_000 }, () => {

@@ -42,8 +42,8 @@ test("P2: extraction and calendar-accurate temporal normalization", async () => 
   assert.match(packed.context, /resolved: "yesterday"=2023-05-21/);
 
   // graph facts stored
-  const rows = (lm as any).db.prepare("SELECT kind, value_text FROM memory_facts WHERE kind='date_normalized'").all();
+  const rows = await (lm as any).db.all("SELECT kind, value_text FROM memory_facts WHERE kind='date_normalized'");
   assert.ok(rows.some((x: any) => x.value_text === "2026-02-24"));
   assert.ok(rows.some((x: any) => x.value_text === "2023-05-21"));
-  lm.close();
+  await lm.close();
 });

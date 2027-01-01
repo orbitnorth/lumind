@@ -34,5 +34,5 @@ test("manifest replay + diff + audit bundle", async () => {
   assert.ok(audit.ledger.length > 0);
   assert.ok(audit.health.total >= 2);
 
-  lm.close();
+  await lm.close();
 });

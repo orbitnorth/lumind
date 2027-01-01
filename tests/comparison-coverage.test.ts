@@ -26,7 +26,7 @@ test("P3: comparison pack keeps both sides even under noisy recent distractors",
   assert.ok(ctx.includes("smart thermostat"), "first side preserved");
   assert.ok(ctx.includes("mesh network"), "second side preserved");
   assert.ok(packed.tokens <= 260, "strictly respects budget");
-  lm.close();
+  await lm.close();
 });
 
 test("v4: multi-session concise facts survive verbose adjacent chat essays", async () => {
@@ -76,7 +76,7 @@ test("v4: multi-session concise facts survive verbose adjacent chat essays", asy
   assert.ok(ctx.includes("spitfire"), "session 2 kit included");
   assert.ok(ctx.includes("camaro"), "session 3 kit included");
   assert.ok(packed.tokens <= 260, "strictly respects budget");
-  lm.close();
+  await lm.close();
 });
 
 test("v4: state-update queries emit evidence in chronological order", async () => {
@@ -104,5 +104,5 @@ test("v4: state-update queries emit evidence in chronological order", async () =
   const idxNew = packed.context.indexOf("$400,000");
   assert.ok(idxOld >= 0 && idxNew >= 0, "both records included");
   assert.ok(idxOld < idxNew, "older value emitted before newer update");
-  lm.close();
+  await lm.close();
 });

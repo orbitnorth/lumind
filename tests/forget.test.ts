@@ -17,7 +17,7 @@ test("forget: soft forget removes from reads but keeps the audit trail", async (
   assert.equal(info.memory.status, "forgotten");
   assert.ok(info.ledger.some((l) => l.event === "memory.forgotten"));
   assert.ok(info.ledger.some((l) => l.event === "memory.remembered"));
-  lm.close();
+  await lm.close();
 });
 
 test("forget: hard forget redacts content, reason stays in the ledger", async () => {
@@ -31,7 +31,7 @@ test("forget: hard forget redacts content, reason stays in the ledger", async ()
   assert.ok(forgetEvent);
   assert.equal((forgetEvent.payload as { reason?: string }).reason, "right to erasure");
   assert.ok(!JSON.stringify(info.ledger).includes("Secret-ish"));
-  lm.close();
+  await lm.close();
 });
 
 test("forget: legal hold is refused, unknown ids are not found, double forget conflicts", async () => {
@@ -58,5 +58,5 @@ test("forget: legal hold is refused, unknown ids are not found, double forget co
     () => lm.forget(held.memory.id, { reason: "" }),
     (err: unknown) => err instanceof LumindError && err.code === "invalid_request",
   );
-  lm.close();
+  await lm.close();
 });

@@ -20,8 +20,8 @@ runAdapterContractTests("sqlite", async () => {
   const adapter = createSqliteAdapter({ dbPath: join(dir, "adapter.db") });
   return {
     adapter,
-    cleanup: () => {
-      adapter.close();
+    cleanup: async () => {
+      await adapter.close();
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     },
   };
@@ -104,7 +104,7 @@ test("adapters: an injected embedder drives search in both shipped adapters", as
       assert.ok(embedCalls > 0, "the injected embedder was actually used");
     }
   } finally {
-    sqlite.close();
+    await sqlite.close();
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });
@@ -130,5 +130,5 @@ test("adapters: capability negotiation throws adapter_capability_missing and pac
   const packed = await lm.pack({ query: "deploy schedule", scope: { agentId: "ops" }, budgetTokens: 200 });
   assert.ok(packed.context.includes("Tuesdays"), "local ledger ranking still packs without adapter search");
   assert.equal(packed.manifest.adapter.hits, 0);
-  lm.close();
+  await lm.close();
 });

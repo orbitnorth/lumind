@@ -27,7 +27,7 @@ test("dedupe: MinHash flags a near duplicate but never auto-merges", async () =>
   await lm.resolveReview(dupReviews[0]!.id, "keep", { reason: "different punctuation is fine" });
   assert.equal((await lm.inspect(a.memory.id)).memory.status, "active");
   assert.equal((await lm.inspect(b.memory.id)).memory.status, "active");
-  lm.close();
+  await lm.close();
 });
 
 test("dedupe: exact hash wins before MinHash and embedding", async () => {
@@ -36,7 +36,7 @@ test("dedupe: exact hash wins before MinHash and embedding", async () => {
   const b = await lm.remember({ content: "Same text exactly.", scope: { userId: "u" } });
   assert.equal(a.memory.id, b.memory.id);
   assert.equal(b.reviewItems.length, 0);
-  lm.close();
+  await lm.close();
 });
 
 test("dedupe: cascade thresholds prefer precision over merging", () => {

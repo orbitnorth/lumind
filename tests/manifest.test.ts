@@ -43,7 +43,7 @@ test("manifest: sections, token accounting, cache prefix and cost arithmetic", a
   assert.ok(retrieval);
   assert.equal(retrieval.included, true);
   assert.equal(retrieval.section, first.section);
-  lm.close();
+  await lm.close();
 });
 
 test("manifest: custom prices flow through and are reported", async () => {
@@ -52,5 +52,5 @@ test("manifest: custom prices flow through and are reported", async () => {
   const packed = await lm.pack({ query: "cost accounting", scope: { userId: "u" }, budgetTokens: 60, outputTokens: 100 });
   assert.equal(packed.manifest.cost.prices.inputPerMTok, 10);
   assert.equal(packed.manifest.cost.prices.outputPerMTok, 30);
-  lm.close();
+  await lm.close();
 });

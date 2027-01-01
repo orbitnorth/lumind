@@ -59,11 +59,11 @@ export async function exportCli(lm: LumindClient, outDir: string): Promise<void>
 
 /** audit: health + open reviews + projection status (when an adapter is configured). */
 export async function auditCli(lm: LumindClient): Promise<{
-  health: ReturnType<LumindClient["health"]>;
+  health: Awaited<ReturnType<LumindClient["health"]>>;
   openReviews: Awaited<ReturnType<LumindClient["review"]>>;
   projection: unknown;
 }> {
-  const health = lm.health();
+  const health = await lm.health();
   const openReviews = await lm.review({ status: "open", limit: 200 });
   let projection: unknown = null;
   try {

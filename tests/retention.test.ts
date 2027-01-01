@@ -55,7 +55,7 @@ test("retention: simulation is read-only and does not change stored memories", a
 
   const fifo = await lm.simulateRetention({ capacity: 1, policy: "fifo" });
   assert.equal(fifo.policy, "fifo");
-  lm.close();
+  await lm.close();
 });
 
 test("retention enforcement: dry-run is the default and writes nothing", async () => {
@@ -73,7 +73,7 @@ test("retention enforcement: dry-run is the default and writes nothing", async (
 
   assert.equal((await lm.ledger({ limit: 1000 })).length, ledgerBefore, "dry-run appends no ledger events");
   assert.equal((await lm.inspect(drop.memory.id)).memory.status, "active");
-  lm.close();
+  await lm.close();
 });
 
 test("retention enforcement: real run forgets losers and ledgers one aggregate event", async () => {
@@ -93,7 +93,7 @@ test("retention enforcement: real run forgets losers and ledgers one aggregate e
   assert.ok(events.some((e) => e.event === "memory.forgotten" && e.entityId === drop.memory.id));
   const hits = await lm.recall({ query: "low-value note", scope: { userId: "u" } });
   assert.ok(!hits.some((h) => h.memory.id === drop.memory.id), "forgotten memory no longer recalls");
-  lm.close();
+  await lm.close();
 });
 
 test("retention enforcement: legal hold refuses the whole run before forgetting anything", async () => {
@@ -113,7 +113,7 @@ test("retention enforcement: legal hold refuses the whole run before forgetting 
   assert.equal((await lm.inspect(held.memory.id)).memory.status, "active");
   assert.equal((await lm.inspect(other.memory.id)).memory.status, "active");
   assert.equal((await lm.inspect(important.memory.id)).memory.status, "active");
-  lm.close();
+  await lm.close();
 });
 
 test("retention enforcement: scope limits candidates and hard mode tombstones", async () => {
@@ -133,5 +133,5 @@ test("retention enforcement: scope limits candidates and hard mode tombstones", 
     () => lm.enforceRetention({ capacity: -1 }),
     (err: unknown) => err instanceof LumindError && err.code === "invalid_request",
   );
-  lm.close();
+  await lm.close();
 });

@@ -316,7 +316,7 @@ export async function callTool(lm: LumindClient, name: string, args: Args): Prom
       return { text: JSON.stringify(memory, null, 2), isError: false };
     }
     if (name === "memory_health") {
-      const report = lm.health(args.scope as Scope | undefined);
+      const report = await lm.health(args.scope as Scope | undefined);
       return { text: JSON.stringify(report, null, 2), isError: false };
     }
     if (name === "memory_simulate_retention") {

@@ -22,7 +22,7 @@ test("write path: remember persists provenance and reads are scope-isolated", as
   assert.equal(sameScope.length, 1);
   const otherScope = await lm.recall({ query: "dark mode preference", scope: { userId: "u2" } });
   assert.equal(otherScope.length, 0);
-  lm.close();
+  await lm.close();
 });
 
 test("write path: exact duplicate is idempotent, not a second row", async () => {
@@ -35,7 +35,7 @@ test("write path: exact duplicate is idempotent, not a second row", async () => 
   assert.equal(hits.length, 1);
   const info = await lm.inspect(first.memory.id);
   assert.ok(info.ledger.some((l) => l.event === "memory.duplicate_detected"));
-  lm.close();
+  await lm.close();
 });
 
 test("write path: PII is masked by policy and TTL expires reads", async () => {
@@ -59,7 +59,7 @@ test("write path: PII is masked by policy and TTL expires reads", async () => {
   });
   assert.match(dated.memory.content, /2023-05-07/);
   assert.match(dated.memory.content, /\[redacted:phone\]/);
-  lm.close();
+  await lm.close();
 });
 
 test("write path: policy denials map to LumindError codes", async () => {
@@ -68,21 +68,21 @@ test("write path: policy denials map to LumindError codes", async () => {
     () => strictScope.remember({ content: "no scope here" }),
     (err: unknown) => err instanceof LumindError && err.code === "policy_denied",
   );
-  strictScope.close();
+  await strictScope.close();
 
   const sizeCapped = createLumind({ dbPath: ":memory:", policy: { maxMemoryTokens: 3 } });
   await assert.rejects(
     () => sizeCapped.remember({ content: "This content is definitely longer than three tokens." }),
     (err: unknown) => err instanceof LumindError && err.code === "budget_exceeded",
   );
-  sizeCapped.close();
+  await sizeCapped.close();
 
   const invalid = createLumind({ dbPath: ":memory:" });
   await assert.rejects(
     () => invalid.remember({ content: "   " }),
     (err: unknown) => err instanceof LumindError && err.code === "invalid_request",
   );
-  invalid.close();
+  await invalid.close();
 });
 
 test("write path: ledger keeps history and the adapter mirrors writes and deletes", async () => {
@@ -101,5 +101,5 @@ test("write path: ledger keeps history and the adapter mirrors writes and delete
   assert.ok(info.ledger.some((l) => l.event === "memory.remembered"));
   const ids = info.ledger.map((l) => l.id);
   assert.deepEqual([...ids].sort((a, b) => b - a), ids, "ledger ids are descending (newest first) and strictly increasing in insert order");
-  lm.close();
+  await lm.close();
 });

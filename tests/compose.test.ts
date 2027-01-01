@@ -210,7 +210,7 @@ test("answerStyle: detection, override, prompt formatting, and confidence guard 
   assert.equal(packed.manifest.composed?.total, 65);
   assert.ok(packed.context.includes("## Computed Signals"));
   assert.ok(packed.context.includes("$65"));
-  lm.close();
+  await lm.close();
 
   // Medium-confidence (approx) composed signal must NOT emit ## Computed Signals
   const lm2 = createLumind({ dbPath: ":memory:", clock: () => "2023-06-01T00:00:00.000Z" });
@@ -225,5 +225,5 @@ test("answerStyle: detection, override, prompt formatting, and confidence guard 
   assert.equal(packedApprox.manifest.composed?.kind, "currency_sum");
   assert.equal(packedApprox.manifest.composed?.confidence, "medium");
   assert.ok(!packedApprox.context.includes("## Computed Signals"));
-  lm2.close();
+  await lm2.close();
 });
