@@ -2,6 +2,16 @@
   "name": "lumind-agent-demos",
   "private": true,
   "type": "module",
+  "scripts": {
+    "support:local": "node support-agent/run-local.mjs",
+    "support:hosted": "node support-agent/run-hosted.mjs",
+    "coding:local": "node coding-agent/run-local.mjs",
+    "coding:hosted": "node coding-agent/run-hosted.mjs",
+    "research:local": "node research-agent/run-local.mjs",
+    "research:hosted": "node research-agent/run-hosted.mjs",
+    "incident:local": "node incident-ops-agent/run-local.mjs",
+    "incident:hosted": "node incident-ops-agent/run-hosted.mjs"
+  },
   "dependencies": {
     "lumind": "^1.1.1"
   }
