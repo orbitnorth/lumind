@@ -10,18 +10,20 @@
 // fallback otherwise (see packages/core/src/embeddings.ts).
 
 import { mkdirSync } from "node:fs";
+import type { LedgerDb } from "../../core/src/index.ts";
+import { PgLedgerDb } from "../../core/src/pg-ledger.ts";
+import { RemoteLumindClient } from "./remote.ts";
 import { dirname } from "node:path";
-import type { DatabaseSync } from "node:sqlite";
 import {
   DEFAULT_COST_MODEL,
   LumindError,
-  appendLedger,
+  appendLedgerAsync,
   bm25Scores,
   checkContradiction,
   checkDuplicateCascade,
   contentHash,
   cosine,
-  countBy,
+  countByAsync,
   defaultSections,
   embed,
   evaluateWritePolicy,
@@ -55,6 +57,7 @@ import {
   memoryId,
   reviewId,
   toVector,
+  SqliteLedgerDb,
 } from "../../core/src/index.ts";
 import type { QueryDecomposer, QueryDecomposerLimits, Reranker, RerankerChoice, MemoryDistiller, DistillLimits, SessionObserver } from "../../core/src/index.ts";
 import type {
@@ -118,8 +121,7 @@ import type {
  *   never invalidate a memory. See "judge" under RememberOptions.
  * - judgeLimits: per-write / per-day caps on judge calls.
  */
-export type CreateLumindOptions = {
-  dbPath: string;
+type LumindCommonOptions = {
   adapter?: Adapter;
   clock?: () => string;
   policy?: Partial<Policy>;
@@ -151,6 +153,27 @@ export type CreateLumindOptions = {
    */
   limits?: { peerCandidates?: number; maxActiveScan?: number };
 };
+
+export type SqliteLumindOptions = LumindCommonOptions & {
+  dbPath: string;
+};
+
+export type PostgresLumindOptions = LumindCommonOptions & {
+  postgres: string | { connectionString: string; pool?: unknown };
+  /** Tenant scope for hosted-style multi-tenant PG. Defaults to "local". */
+  tenantId?: string;
+  /** Project scope. Defaults to "default". */
+  projectId?: string;
+};
+
+export type HostedLumindOptions = {
+  url: string;
+  apiKey: string;
+  fetchFn?: typeof fetch;
+  headers?: Record<string, string>;
+};
+
+export type CreateLumindOptions = SqliteLumindOptions | PostgresLumindOptions | HostedLumindOptions;
 
 export type ExportOptions = {
   /** Only "jsonl" is supported: one JSON ledger event per yielded string. */
@@ -332,20 +355,12 @@ function rankMemories(
   };
 }
 
-function inTransaction<T>(db: DatabaseSync, fn: () => T): T {
-  db.exec("BEGIN");
-  try {
-    const result = fn();
-    db.exec("COMMIT");
-    return result;
-  } catch (err) {
-    db.exec("ROLLBACK");
-    throw err;
-  }
+async function inTransaction<T>(db: LedgerDb, fn: () => Promise<T>): Promise<T> {
+  return db.transaction(fn);
 }
 
 export class LumindClient {
-  private db: DatabaseSync;
+  private db: LedgerDb;
   private adapter: Adapter | undefined;
   private clock: () => string;
   private policy: Policy;
@@ -366,14 +381,19 @@ export class LumindClient {
   private distillLimits: Required<DistillLimits>;
   private sessionObserver: SessionObserver | undefined;
 
-  constructor(options: CreateLumindOptions) {
-    if (!options || typeof options.dbPath !== "string" || options.dbPath.length === 0) {
-      throw new LumindError("invalid_request", "createLumind: dbPath is required");
+  constructor(options: SqliteLumindOptions & { _db?: LedgerDb }) {
+    const dbPath = options.dbPath;
+    if (options._db) {
+      this.db = options._db;
+    } else {
+      if (typeof dbPath !== "string" || dbPath.length === 0) {
+        throw new LumindError("invalid_request", "createLumind: dbPath is required");
+      }
+      if (dbPath !== ":memory:") {
+        mkdirSync(dirname(dbPath), { recursive: true });
+      }
+      this.db = new SqliteLedgerDb(openLedger(dbPath));
     }
-    if (options.dbPath !== ":memory:") {
-      mkdirSync(dirname(options.dbPath), { recursive: true });
-    }
-    this.db = openLedger(options.dbPath);
     this.adapter = options.adapter;
     this.clock = options.clock ?? (() => new Date().toISOString());
     this.policy = memoryPolicy(options.policy);
@@ -448,8 +468,8 @@ export class LumindClient {
     return this.clock();
   }
 
-  private append(entity: string, entityId: string, event: string, payload: Record<string, unknown>, at: string, actor = "sdk"): void {
-    appendLedger(this.db, { entity, entityId, event, payload, actor, at });
+  private async append(entity: string, entityId: string, event: string, payload: Record<string, unknown>, at: string, actor = "sdk"): Promise<void> {
+    await appendLedgerAsync(this.db, { entity, entityId, event, payload, actor, at });
   }
 
   private rowToMemory(row: MemoryRow): Memory {
@@ -476,18 +496,18 @@ export class LumindClient {
     };
   }
 
-  private getRow(id: string): MemoryRow | null {
-    const row = this.db.prepare("SELECT * FROM memories WHERE id = ?").get(id) as MemoryRow | undefined;
+  private async getRow(id: string): Promise<MemoryRow | null> {
+    const row = await this.db.get<MemoryRow>("SELECT * FROM memories WHERE id = ?", id);
     return row ?? null;
   }
 
-  private getMemory(id: string): Memory | null {
-    const row = this.getRow(id);
+  private async getMemory(id: string): Promise<Memory | null> {
+    const row = await this.getRow(id);
     return row ? this.rowToMemory(row) : null;
   }
 
-  private getMemoryOrThrow(id: string): Memory {
-    const memory = this.getMemory(id);
+  private async getMemoryOrThrow(id: string): Promise<Memory> {
+    const memory = await this.getMemory(id);
     if (!memory) throw new LumindError("not_found", `memory ${id} not found`, { details: { id } });
     return memory;
   }
@@ -516,13 +536,11 @@ export class LumindClient {
     return { clauses, params };
   }
 
-  private activeMemories(scope?: Scope): Memory[] {
+  private async activeMemories(scope?: Scope): Promise<Memory[]> {
     const now = this.now();
     const { clauses, params } = this.scopeWhere(scope);
     const where = ["status = 'active'", "(expired_at IS NULL OR expired_at > ?)", ...clauses].join(" AND ");
-    const rows = this.db
-      .prepare(`SELECT * FROM memories WHERE ${where} ORDER BY created_at ASC, id ASC`)
-      .all(now, ...params) as MemoryRow[];
+    const rows = await this.db.all(`SELECT * FROM memories WHERE ${where} ORDER BY created_at ASC, id ASC`, now, ...params) as MemoryRow[];
     return rows.map((r) => this.rowToMemory(r)).filter((m) => scopeMatches(m.scope, scope));
   }
 
@@ -541,22 +559,21 @@ export class LumindClient {
     };
   }
 
-  private insertReview(args: {
+  private async insertReview(args: {
     memoryId: string;
     relatedId: string | null;
     kind: ReviewKind;
     reason: string;
     proposedAction: ReviewAction;
     at: string;
-  }): ReviewItem {
-    const result = this.db
-      .prepare(
-        `INSERT INTO reviews (memory_id, related_id, kind, status, reason, proposed_action, created_at)
-         VALUES (?, ?, ?, 'open', ?, ?, ?)`,
-      )
-      .run(args.memoryId, args.relatedId, args.kind, args.reason, args.proposedAction, args.at);
+  }): Promise<ReviewItem> {
+    const result = await this.db.run(
+      `INSERT INTO reviews (memory_id, related_id, kind, status, reason, proposed_action, created_at)
+       VALUES (?, ?, ?, 'open', ?, ?, ?)`,
+      args.memoryId, args.relatedId, args.kind, args.reason, args.proposedAction, args.at,
+    );
     const id = reviewId(Number(result.lastInsertRowid));
-    this.append("review", id, "review.created", { kind: args.kind, memoryId: args.memoryId, relatedId: args.relatedId }, args.at);
+    await this.append("review", id, "review.created", { kind: args.kind, memoryId: args.memoryId, relatedId: args.relatedId }, args.at);
     return {
       id,
       memoryId: args.memoryId,
@@ -571,47 +588,48 @@ export class LumindClient {
     };
   }
 
-  private insertVersion(memory: Memory, changedBy: string, reason: string, at: string): void {
-    this.db
-      .prepare(
-        `INSERT INTO memory_versions (memory_id, version, content, content_hash, changed_by, reason, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(memory.id, memory.version, memory.content, memory.contentHash, changedBy, reason, at);
+  private async insertVersion(memory: Memory, changedBy: string, reason: string, at: string): Promise<void> {
+    await this.db.run(
+      `INSERT INTO memory_versions (memory_id, version, content, content_hash, changed_by, reason, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      memory.id, memory.version, memory.content, memory.contentHash, changedBy, reason, at,
+    );
   }
 
-  private recordPolicyDecisions(memoryIdValue: string, decisions: PolicyDecision[], at: string): void {
-    const stmt = this.db.prepare(
-      `INSERT INTO policy_decisions (memory_id, policy, decision, reason, actor, at) VALUES (?, ?, ?, ?, ?, ?)`,
-    );
-    for (const d of decisions) stmt.run(memoryIdValue, d.policy, d.decision, d.reason, "sdk", at);
+  private async recordPolicyDecisions(memoryIdValue: string, decisions: PolicyDecision[], at: string): Promise<void> {
+    for (const d of decisions) {
+      await this.db.run(
+        `INSERT INTO policy_decisions (memory_id, policy, decision, reason, actor, at) VALUES (?, ?, ?, ?, ?, ?)`,
+        memoryIdValue, d.policy, d.decision, d.reason, "sdk", at,
+      );
+    }
   }
 
   // Successful judge calls today, counted from the ledger so the per-day cap
   // survives restarts. Skipped/failed consultations are recorded under their
   // own events and do not count.
-  private countDistillCallsToday(at: string): number {
+  private async countDistillCallsToday(at: string): Promise<number> {
     const day = at.slice(0, 10);
-    const row = this.db
-      .prepare(
-        `SELECT COUNT(*) AS n FROM ledger_events
-         WHERE event = 'memory.distilled' AND substr(at, 1, 10) = ?`,
-      )
-      .get(day) as { n: number } | undefined;
+    const row = await this.db.get<{ n: number | bigint }>(
+      `SELECT COUNT(*) AS n FROM ledger_events
+       WHERE event = 'memory.distilled' AND substr(at, 1, 10) = ?`,
+      day,
+    );
     return Number(row?.n ?? 0);
   }
 
-  private countJudgeCallsToday(at: string): number {
-    return countBy(
+  private async countJudgeCallsToday(at: string): Promise<number> {
+    return countByAsync(
       this.db,
       "SELECT COUNT(*) AS n FROM ledger_events WHERE event = 'memory.contradiction_judged' AND substr(at, 1, 10) = ?",
       at.slice(0, 10),
     );
   }
 
-  private touch(ids: string[], at: string): void {
-    const stmt = this.db.prepare("UPDATE memories SET use_count = use_count + 1, last_used_at = ? WHERE id = ?");
-    for (const id of ids) stmt.run(at, id);
+  private async touch(ids: string[], at: string): Promise<void> {
+    for (const id of ids) {
+      await this.db.run("UPDATE memories SET use_count = use_count + 1, last_used_at = ? WHERE id = ?", at, id);
+    }
   }
 
   // ------------------------------------------------------------ embeddings
@@ -632,14 +650,12 @@ export class LumindClient {
   }
 
   /** Counts of stored embeddings per model id, so a model change is visible. */
-  embeddingStatus(): EmbeddingStatus {
-    const rows = this.db
-      .prepare("SELECT model_id, COUNT(*) AS n FROM memory_embeddings GROUP BY model_id ORDER BY model_id")
-      .all() as { model_id: string; n: number | bigint }[];
+  async embeddingStatus(): Promise<EmbeddingStatus> {
+    const rows = await this.db.all("SELECT model_id, COUNT(*) AS n FROM memory_embeddings GROUP BY model_id ORDER BY model_id") as { model_id: string; n: number | bigint }[];
     const models = rows.map((r) => ({ modelId: r.model_id, count: Number(r.n) }));
     const current = models.find((m) => m.modelId === this.embedding.modelId)?.count ?? 0;
     const stale = models.filter((m) => m.modelId !== this.embedding.modelId).reduce((sum, m) => sum + m.count, 0);
-    const total = countBy(this.db, "SELECT COUNT(*) AS n FROM memories WHERE status != 'forgotten'");
+    const total = await countByAsync(this.db, "SELECT COUNT(*) AS n FROM memories WHERE status != 'forgotten'");
     return { ...this.embeddingInfo(), current, stale, missing: Math.max(0, total - current), models };
   }
 
@@ -654,23 +670,11 @@ export class LumindClient {
     return new Float64Array(copy.buffer, 0, length);
   }
 
-  private storeMemoryFacts(memory: Memory, at: string): void {
+  private async storeMemoryFacts(memory: Memory, at: string): Promise<void> {
     const signals = (memory.metadata as any)?.signals;
     const attrFacts = extractAttributeFacts(memory.content);
     if (!signals && attrFacts.length === 0) return;
 
-    const insert = this.db.prepare(
-      `INSERT OR REPLACE INTO memory_facts (id, memory_id, scope_key, kind, subject, predicate, object, value_text, valid_at, invalid_at, confidence, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
-    const invalidate = this.db.prepare(
-      `UPDATE memory_facts SET invalid_at = ?
-       WHERE scope_key = ? AND kind = 'attribute' AND subject = ? AND predicate = ?
-         AND invalid_at IS NULL AND memory_id <> ?`,
-    );
-    const insertEntity = this.db.prepare(
-      `INSERT OR IGNORE INTO memory_entities (id, scope_key, name, kind, created_at) VALUES (?, ?, ?, ?, ?)`,
-    );
     const sk = scopeKey(memory.scope);
     const sessionDate =
       (typeof (memory.metadata as any)?.sessionDate === "string" && (memory.metadata as any).sessionDate) ||
@@ -678,7 +682,7 @@ export class LumindClient {
       null;
     const effectiveValidAt = sessionDate ?? memory.validAt;
 
-    const add = (
+    const add = async (
       kind: string,
       value: string,
       subject: string | null = null,
@@ -687,63 +691,76 @@ export class LumindClient {
       confidence = 0.6,
     ) => {
       const id = `fact_${contentHash(`${memory.id}|${kind}|${subject ?? ""}|${predicate ?? ""}|${value}`).slice(0, 20)}`;
-      insert.run(id, memory.id, sk, kind, subject, predicate, object, value, effectiveValidAt, memory.invalidAt, confidence, at);
+      await this.db.run(
+        `INSERT OR REPLACE INTO memory_facts (id, memory_id, scope_key, kind, subject, predicate, object, value_text, valid_at, invalid_at, confidence, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        id, memory.id, sk, kind, subject, predicate, object, value, effectiveValidAt, memory.invalidAt, confidence, at,
+      );
     };
 
     // Single-valued attribute facts: invalidate older active row for the same (scope, subject, predicate).
     for (const f of attrFacts) {
-      invalidate.run(at, sk, f.subject, f.predicate, memory.id);
-      add("attribute", f.valueText, f.subject, f.predicate, f.object, f.confidence);
+      await this.db.run(
+        `UPDATE memory_facts SET invalid_at = ?
+         WHERE scope_key = ? AND kind = 'attribute' AND subject = ? AND predicate = ?
+           AND invalid_at IS NULL AND memory_id <> ?`,
+        at, sk, f.subject, f.predicate, memory.id,
+      );
+      await add("attribute", f.valueText, f.subject, f.predicate, f.object, f.confidence);
     }
 
     // Additive signal facts: NEVER invalidate earlier memories that mention the same entity.
     if (signals) {
-      for (const d of (signals.dates ?? []).slice(0, 8)) add("date", String(d));
-      for (const n of (signals.numbers ?? []).slice(0, 8)) add("number", String(n));
+      for (const d of (signals.dates ?? []).slice(0, 8)) await add("date", String(d));
+      for (const n of (signals.numbers ?? []).slice(0, 8)) await add("number", String(n));
       for (const e of (signals.entities ?? []).slice(0, 8)) {
         const name = String(e);
-        add("entity", name, name.toLowerCase(), "mentioned_in", memory.id, 0.6);
+        await add("entity", name, name.toLowerCase(), "mentioned_in", memory.id, 0.6);
         const entId = `ent_${contentHash(`${sk}|entity|${name.toLowerCase()}`).slice(0, 20)}`;
-        insertEntity.run(entId, sk, name, "entity", at);
+        await this.db.run(
+          `INSERT OR IGNORE INTO memory_entities (id, scope_key, name, kind, created_at) VALUES (?, ?, ?, ?, ?)`,
+          entId, sk, name, "entity", at,
+        );
       }
-      for (const d of (signals.durations ?? []).slice(0, 8)) add("duration", String(d));
-      for (const t of (signals.timePhrases ?? []).slice(0, 8)) add("time_phrase", String(t));
+      for (const d of (signals.durations ?? []).slice(0, 8)) await add("duration", String(d));
+      for (const t of (signals.timePhrases ?? []).slice(0, 8)) await add("time_phrase", String(t));
       const resolvedRefs = Array.isArray(signals.resolvedRefs) ? signals.resolvedRefs : [];
       if (resolvedRefs.length > 0) {
         for (const r of resolvedRefs.slice(0, 8)) {
-          add("date_normalized", String(r.date), null, "resolved_from", String(r.raw), 0.75);
+          await add("date_normalized", String(r.date), null, "resolved_from", String(r.raw), 0.75);
         }
       } else {
-        for (const d of (signals.normalizedDates ?? []).slice(0, 8)) add("date_normalized", String(d));
+        for (const d of (signals.normalizedDates ?? []).slice(0, 8)) await add("date_normalized", String(d));
       }
     }
 
-    this.db
-      .prepare(`INSERT OR REPLACE INTO memory_episodes (id, memory_id, scope_key, content, occurred_at, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
-      .run(`${memory.id}:episode`, memory.id, sk, memory.content.slice(0, 500), effectiveValidAt ?? at, at);
+    await this.db.run(
+      `INSERT OR REPLACE INTO memory_episodes (id, memory_id, scope_key, content, occurred_at, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+      `${memory.id}:episode`, memory.id, sk, memory.content.slice(0, 500), effectiveValidAt ?? at, at,
+    );
   }
 
-  private storeEmbedding(memoryIdValue: string, vector: Float64Array, at: string): void {
-    this.db
-      .prepare(
-        `INSERT INTO memory_embeddings (memory_id, model_id, dimensions, vector, created_at)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(memory_id, model_id) DO UPDATE SET
-           dimensions = excluded.dimensions, vector = excluded.vector, created_at = excluded.created_at`,
-      )
-      .run(memoryIdValue, this.embedding.modelId, vector.length, this.encodeVector(vector), at);
+  private async storeEmbedding(memoryIdValue: string, vector: Float64Array, at: string): Promise<void> {
+    await this.db.run(
+      `INSERT INTO memory_embeddings (memory_id, model_id, dimensions, vector, created_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(memory_id, model_id) DO UPDATE SET
+         dimensions = excluded.dimensions, vector = excluded.vector, created_at = excluded.created_at`,
+      memoryIdValue, this.embedding.modelId, vector.length, this.encodeVector(vector), at,
+    );
   }
 
-  private loadEmbeddings(memoryIds: readonly string[]): Map<string, Float64Array> {
+  private async loadEmbeddings(memoryIds: readonly string[]): Promise<Map<string, Float64Array>> {
     const out = new Map<string, Float64Array>();
     if (memoryIds.length === 0) return out;
     const chunkSize = 500;
     for (let i = 0; i < memoryIds.length; i += chunkSize) {
       const chunk = memoryIds.slice(i, i + chunkSize);
       const ph = chunk.map(() => "?").join(",");
-      const rows = this.db
-        .prepare(`SELECT memory_id, vector, dimensions FROM memory_embeddings WHERE model_id = ? AND memory_id IN (${ph})`)
-        .all(this.embedding.modelId, ...chunk) as { memory_id: string; vector: Uint8Array; dimensions: number }[];
+      const rows = await this.db.all<{ memory_id: string; vector: Uint8Array; dimensions: number }>(
+        `SELECT memory_id, vector, dimensions FROM memory_embeddings WHERE model_id = ? AND memory_id IN (${ph})`,
+        this.embedding.modelId, ...chunk,
+      );
       for (const row of rows) {
         out.set(row.memory_id, this.decodeVector(row.vector, row.dimensions));
       }
@@ -760,16 +777,17 @@ export class LumindClient {
   // computed lazily in one batch and cached in memory_embeddings. Old-model rows
   // are left alone; reembed() is the explicit migration path.
   private async ensureVectors(memories: readonly Memory[]): Promise<Map<string, Float64Array>> {
-    const cached = this.loadEmbeddings(memories.map((m) => m.id));
+    const cached = await this.loadEmbeddings(memories.map((m) => m.id));
     const missing = memories.filter((m) => !cached.has(m.id));
     if (missing.length > 0) {
       const vectors = await this.embedTexts(missing.map((m) => m.content));
       const at = this.now();
-      missing.forEach((m, i) => {
+      for (let i = 0; i < missing.length; i++) {
+        const m = missing[i]!;
         const vector = vectors[i] as Float64Array;
         cached.set(m.id, vector);
-        this.storeEmbedding(m.id, vector, at);
-      });
+        await this.storeEmbedding(m.id, vector, at);
+      }
     }
     return cached;
   }
@@ -788,13 +806,12 @@ export class LumindClient {
    * One aggregate event is written to the ledger, never one per memory.
    */
   async reembed(opts: { force?: boolean; batchSize?: number; pruneStale?: boolean } = {}): Promise<ReembedReport> {
-    const rows = this.db
-      .prepare("SELECT id, content FROM memories WHERE status != 'forgotten' ORDER BY created_at, id")
-      .all() as { id: string; content: string }[];
-    const stored = this.db.prepare("SELECT memory_id, model_id FROM memory_embeddings").all() as {
-      memory_id: string;
-      model_id: string;
-    }[];
+    const rows = await this.db.all<{ id: string; content: string }>(
+      "SELECT id, content FROM memories WHERE status != 'forgotten' ORDER BY created_at, id",
+    );
+    const stored = await this.db.all<{ memory_id: string; model_id: string }>(
+      "SELECT memory_id, model_id FROM memory_embeddings",
+    );
     const current = new Set<string>();
     const fromModels = new Set<string>();
     for (const row of stored) {
@@ -808,17 +825,19 @@ export class LumindClient {
     for (let start = 0; start < todo.length; start += batchSize) {
       const batch = todo.slice(start, start + batchSize);
       const vectors = await this.embedTexts(batch.map((r) => r.content));
-      batch.forEach((row, i) => {
-        this.storeEmbedding(row.id, vectors[i] as Float64Array, at);
+      for (let i = 0; i < batch.length; i++) {
+        const row = batch[i]!;
+        await this.storeEmbedding(row.id, vectors[i] as Float64Array, at);
         embedded += 1;
-      });
+      }
     }
     if (opts.pruneStale && fromModels.size > 0) {
-      const del = this.db.prepare("DELETE FROM memory_embeddings WHERE model_id = ?");
-      for (const model of fromModels) del.run(model);
+      for (const model of fromModels) {
+        await this.db.run("DELETE FROM memory_embeddings WHERE model_id = ?", model);
+      }
     }
     if (embedded > 0 || fromModels.size > 0) {
-      this.append(
+      await this.append(
         "embedding",
         this.embedding.modelId,
         "embedding.reembedded",
@@ -850,7 +869,7 @@ export class LumindClient {
       await this.adapter.write(memory);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      this.append("projection", memory.id, "projection.sync_failed", { op: "write", memoryId: memory.id, message }, this.now());
+      await this.append("projection", memory.id, "projection.sync_failed", { op: "write", memoryId: memory.id, message }, this.now());
       throw new LumindError("adapter_unavailable", `adapter write failed for ${memory.id} (ledger is committed; run reindexAdapter() to repair)`, { cause: err, details: { memoryId: memory.id, op: "write" } });
     }
   }
@@ -861,7 +880,7 @@ export class LumindClient {
       await this.adapter.delete(id);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      this.append("projection", id, "projection.sync_failed", { op: "delete", memoryId: id, message }, this.now());
+      await this.append("projection", id, "projection.sync_failed", { op: "delete", memoryId: id, message }, this.now());
       throw new LumindError("adapter_unavailable", `adapter delete failed for ${id} (ledger is committed; run reindexAdapter() to repair)`, { cause: err, details: { memoryId: id, op: "delete" } });
     }
   }
@@ -876,19 +895,18 @@ export class LumindClient {
     });
     if (facts.length === 0) return [];
 
-    const kept = facts.filter((f) => {
+    const kept: typeof facts = [];
+    for (const f of facts) {
       const h = contentHash(f.content);
-      const row = this.db.prepare(
-        "SELECT id FROM memories WHERE content_hash = ? AND scope_key = ? AND status = 'active' LIMIT 1"
-      ).get(h, scopeKey(parent.scope)) as { id: string } | undefined;
-      return !row;
-    });
+      const row = await this.db.get<{ id: string }>("SELECT id FROM memories WHERE content_hash = ? AND scope_key = ? AND status = 'active' LIMIT 1", h, scopeKey(parent.scope));
+      if (!row) kept.push(f);
+    }
     if (kept.length === 0) return [];
 
     const vectors = await this.embedTexts(kept.map((f) => f.content));
     const children: Memory[] = [];
 
-    inTransaction(this.db, () => {
+    await this.db.transaction(async () => {
       for (let i = 0; i < kept.length; i++) {
         const fact = kept[i]!;
         const hash = contentHash(fact.content);
@@ -919,14 +937,11 @@ export class LumindClient {
           scores,
           derivedFrom: parent.id,
         };
-        this.db.prepare(
-          `INSERT INTO memories (id, scope_key, scope_json, scope_user_id, scope_agent_id, scope_session_id, scope_org_id,
+        await this.db.run(`INSERT INTO memories (id, scope_key, scope_json, scope_user_id, scope_agent_id, scope_session_id, scope_org_id,
             scope_namespace, kind, content, content_hash, source_json, valid_at, invalid_at,
             created_at, expired_at, status, sensitivity, importance, metadata_json, scores_json,
             version, last_used_at, use_count, legal_hold, derived_from)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        ).run(
-          child.id,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, child.id,
           scopeKey(child.scope),
           JSON.stringify(child.scope),
           child.scope.userId ?? null,
@@ -951,29 +966,25 @@ export class LumindClient {
           child.lastUsedAt,
           child.useCount,
           child.legalHold ? 1 : 0,
-          child.derivedFrom ?? null,
-        );
-        this.insertVersion(child, "distiller", "distilled from parent memory", now);
+          child.derivedFrom ?? null,);
+        await this.insertVersion(child, "distiller", "distilled from parent memory", now);
         const vec = vectors[i] as Float64Array | undefined;
-        if (vec) this.storeEmbedding(child.id, vec, now);
-        try { this.storeMemoryFacts(child, now); } catch { /* best-effort */ }
+        if (vec) await this.storeEmbedding(child.id, vec, now);
+        try { await this.storeMemoryFacts(child, now); } catch { /* best-effort */ }
         if (fact.subject && fact.predicate && fact.object) {
           const fid = `fact_${contentHash(`${child.id}|triple|${fact.subject}|${fact.predicate}|${fact.object}`).slice(0, 20)}`;
           try {
-            this.db.prepare(
-              `INSERT OR REPLACE INTO memory_facts (id, memory_id, scope_key, kind, subject, predicate, object, value_text, valid_at, invalid_at, confidence, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-            ).run(fid, child.id, scopeKey(child.scope), "triple", fact.subject, fact.predicate, fact.object, fact.object, child.validAt, null, fact.confidence ?? 0.7, now);
+            await this.db.run(`INSERT OR REPLACE INTO memory_facts (id, memory_id, scope_key, kind, subject, predicate, object, value_text, valid_at, invalid_at, confidence, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, fid, child.id, scopeKey(child.scope), "triple", fact.subject, fact.predicate, fact.object, fact.object, child.validAt, null, fact.confidence ?? 0.7, now);
           } catch { /* ignore */ }
         }
         try {
-          this.db.prepare("INSERT INTO memory_edges (from_memory, to_memory, relation, reason, created_at) VALUES (?, ?, 'distilled_from', ?, ?)")
-            .run(child.id, parent.id, "llm fact distillation", now);
+          await this.db.run("INSERT INTO memory_edges (from_memory, to_memory, relation, reason, created_at) VALUES (?, ?, 'distilled_from', ?, ?)", child.id, parent.id, "llm fact distillation", now);
         } catch { /* ignore */ }
         children.push(child);
       }
       if (children.length > 0) {
-        this.append("memory", parent.id, "memory.distilled", { count: children.length, childIds: children.map((c) => c.id) }, now);
+        await this.append("memory", parent.id, "memory.distilled", { count: children.length, childIds: children.map((c) => c.id) }, now);
       }
     });
 
@@ -1018,17 +1029,17 @@ export class LumindClient {
         resolvedDates: collectResolvedDateAnchors(transcript, referenceDate),
       }) ?? "").trim();
     } catch (err) {
-      this.append("session", input.sessionId, "memory.observe_failed", { message: err instanceof Error ? err.message : String(err) }, now);
+      await this.append("session", input.sessionId, "memory.observe_failed", { message: err instanceof Error ? err.message : String(err) }, now);
       return null;
     }
     if (!text) {
-      this.append("session", input.sessionId, "memory.observe_failed", { message: "observer returned empty text" }, now);
+      await this.append("session", input.sessionId, "memory.observe_failed", { message: "observer returned empty text" }, now);
       return null;
     }
     const content = text.slice(0, 2000);
     const hash = contentHash(content);
     const id = memoryId(hash, scope, now, 0);
-    const existing = this.getMemory(id);
+    const existing = await this.getMemory(id);
     if (existing) return existing;
     const validAt = (referenceDate ? parseReferenceDate(referenceDate)?.toISOString() : undefined) ?? now;
     const scores = { ...emptyScores() };
@@ -1056,16 +1067,16 @@ export class LumindClient {
       derivedFrom: null,
     };
     const [vector] = await this.embedTexts([content]);
-    const sourceIds = (input.sourceMemoryIds ?? []).filter((sid) => typeof sid === "string" && this.getMemory(sid) !== null);
-    inTransaction(this.db, () => {
-      this.db.prepare(
-        `INSERT INTO memories (id, scope_key, scope_json, scope_user_id, scope_agent_id, scope_session_id, scope_org_id,
+    const sourceIds: string[] = [];
+    for (const sid of (input.sourceMemoryIds ?? [])) {
+      if (typeof sid === "string" && (await this.getMemory(sid)) !== null) sourceIds.push(sid);
+    }
+    await this.db.transaction(async () => {
+      await this.db.run(`INSERT INTO memories (id, scope_key, scope_json, scope_user_id, scope_agent_id, scope_session_id, scope_org_id,
          scope_namespace, kind, content, content_hash, source_json, valid_at, invalid_at,
          created_at, expired_at, status, sensitivity, importance, metadata_json, scores_json,
          version, last_used_at, use_count, legal_hold, derived_from)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        memory.id,
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, memory.id,
         scopeKey(memory.scope),
         JSON.stringify(memory.scope),
         memory.scope.userId ?? null,
@@ -1090,18 +1101,16 @@ export class LumindClient {
         memory.lastUsedAt,
         memory.useCount,
         memory.legalHold ? 1 : 0,
-        null,
-      );
-      this.insertVersion(memory, "session-observer", "session observation", now);
-      if (vector) this.storeEmbedding(memory.id, vector, now);
-      try { this.storeMemoryFacts(memory, now); } catch { /* best-effort */ }
+        null,);
+      await this.insertVersion(memory, "session-observer", "session observation", now);
+      if (vector) await this.storeEmbedding(memory.id, vector, now);
+      try { await this.storeMemoryFacts(memory, now); } catch { /* best-effort */ }
       for (const sid of sourceIds) {
         try {
-          this.db.prepare("INSERT INTO memory_edges (from_memory, to_memory, relation, reason, created_at) VALUES (?, ?, 'summarizes_session', ?, ?)")
-            .run(memory.id, sid, `observation of session ${input.sessionId}`, now);
+          await this.db.run("INSERT INTO memory_edges (from_memory, to_memory, relation, reason, created_at) VALUES (?, ?, 'summarizes_session', ?, ?)", memory.id, sid, `observation of session ${input.sessionId}`, now);
         } catch { /* ignore */ }
       }
-      this.append("memory", memory.id, "memory.observed", { sessionId: input.sessionId, sourceIds, memoryId: memory.id }, now);
+      await this.append("memory", memory.id, "memory.observed", { sessionId: input.sessionId, sourceIds, memoryId: memory.id }, now);
     });
     await this.adapterWrite(memory);
     return memory;
@@ -1150,25 +1159,21 @@ export class LumindClient {
     if (!metadata.signals && hasSignal) {
       metadata.signals = extracted;
     }
-    const dupRow = this.db
-      .prepare(
-        `SELECT * FROM memories
+    const dupRow = await this.db.get(`SELECT * FROM memories
          WHERE content_hash = ? AND scope_key = ? AND status = 'active'
-           AND (expired_at IS NULL OR expired_at > ?)`,
-      )
-      .get(hash, sk, now) as MemoryRow | undefined;
+           AND (expired_at IS NULL OR expired_at > ?)`, hash, sk, now) as MemoryRow | undefined;
     if (dupRow) {
       const existing = this.rowToMemory(dupRow);
-      this.append("memory", existing.id, "memory.duplicate_detected", { contentHash: hash, scopeKey: sk, method: "exact" }, now);
+      await this.append("memory", existing.id, "memory.duplicate_detected", { contentHash: hash, scopeKey: sk, method: "exact" }, now);
       return { memory: existing, duplicateOf: existing.id, contradictions: [], reviewItems: [], peerCapHit: false, peersCompared: 0 };
     }
 
-    const collision = countBy(this.db, "SELECT COUNT(*) AS n FROM memories WHERE content_hash = ? AND scope_key = ?", hash, sk);
+    const collision = await countByAsync(this.db, "SELECT COUNT(*) AS n FROM memories WHERE content_hash = ? AND scope_key = ?", hash, sk);
     const id = memoryId(hash, scope, now, collision);
 
     // Compare against active memories in the same scope, capped. Never mutate them.
     // Hitting the cap is reported (result + ledger), not silent (CORE-2).
-    const allPeers = this.activeMemories(scope);
+    const allPeers = await this.activeMemories(scope);
     const peerCapHit = allPeers.length > this.peerCap;
     const peers = allPeers.slice(0, this.peerCap);
     let bestDup: { memory: Memory; method: string; score: number; reason: string } | null = null;
@@ -1186,7 +1191,7 @@ export class LumindClient {
     // Reuse cached embeddings for peers so remember() runs O(1) embedding
     // calls per write instead of re-embedding up to peerCap peers with ONNX
     // on every single write.
-    const cachedPeerVectors = this.loadEmbeddings(peers.map((p) => p.id));
+    const cachedPeerVectors = await this.loadEmbeddings(peers.map((p) => p.id));
     const missingPeers = peers.filter((p) => !cachedPeerVectors.has(p.id));
     const textsToEmbed = [outcome.content, ...missingPeers.map((p) => p.content)];
     const newlyEmbedded = await this.embedTexts(textsToEmbed);
@@ -1241,7 +1246,7 @@ export class LumindClient {
     // and the skip/failure is recorded in the ledger.
     if (this.contradictionJudge && opts.contradiction !== "flag" && opts.contradiction !== "off" && contradictions.length > 0) {
       const judge = this.contradictionJudge;
-      const callsToday = this.countJudgeCallsToday(now);
+      const callsToday = await this.countJudgeCallsToday(now);
       let callsThisWrite = 0;
       const kept: ContradictionCandidate[] = [];
       for (const candidate of contradictions) {
@@ -1255,7 +1260,7 @@ export class LumindClient {
           continue;
         }
         const peer = peers.find((p) => p.id === candidate.memoryId);
-        const existingContent = peer?.content ?? this.getMemory(candidate.memoryId)?.content ?? "";
+        const existingContent = peer?.content ?? (await this.getMemory(candidate.memoryId))?.content ?? "";
         let verdict: { contradicts: boolean; kind?: unknown; confidence?: unknown; reason?: unknown };
         try {
           const raw = await judge({
@@ -1318,18 +1323,13 @@ export class LumindClient {
     const validAt = input.validAt ?? now;
     const legalHold = Boolean(input.legalHold || this.policy.legalHold);
 
-    const result = inTransaction(this.db, () => {
-      this.db
-        .prepare(
-          `INSERT INTO memories
+    const result = await this.db.transaction(async () => {
+      await this.db.run(`INSERT INTO memories
            (id, scope_key, scope_json, scope_user_id, scope_agent_id, scope_session_id, scope_org_id,
             scope_namespace, kind, content, content_hash, source_json, valid_at, invalid_at,
             created_at, expired_at, status, sensitivity, importance, metadata_json, scores_json,
             version, last_used_at, use_count, legal_hold)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, 1, NULL, 0, ?)`,
-        )
-        .run(
-          id,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, 1, NULL, 0, ?)`, id,
           sk,
           JSON.stringify(scope),
           scope.userId ?? null,
@@ -1349,8 +1349,7 @@ export class LumindClient {
           importance,
           JSON.stringify(metadata),
           JSON.stringify(scores),
-          legalHold ? 1 : 0,
-        );
+          legalHold ? 1 : 0,);
 
       const memory: Memory = {
         id,
@@ -1373,15 +1372,15 @@ export class LumindClient {
         legalHold,
         scores,
       };
-      this.insertVersion(memory, "sdk", "initial write", now);
-      this.storeEmbedding(memory.id, contentVector, now);
-      try { this.storeMemoryFacts(memory, now); } catch { /* best-effort graph facts */ }
-      this.recordPolicyDecisions(id, outcome.decisions, now);
+      await this.insertVersion(memory, "sdk", "initial write", now);
+      await this.storeEmbedding(memory.id, contentVector, now);
+      try { await this.storeMemoryFacts(memory, now); } catch { /* best-effort graph facts */ }
+      await this.recordPolicyDecisions(id, outcome.decisions, now);
 
       const reviewItems: ReviewItem[] = [];
       if (bestDup) {
         reviewItems.push(
-          this.insertReview({
+          await this.insertReview({
             memoryId: id,
             relatedId: bestDup.memory.id,
             kind: "duplicate",
@@ -1392,21 +1391,17 @@ export class LumindClient {
         );
       }
       for (const c of contradictions) {
-        this.db
-          .prepare("INSERT INTO memory_edges (from_memory, to_memory, relation, reason, created_at) VALUES (?, ?, 'contradicts', ?, ?)")
-          .run(c.newerId, c.memoryId, `${c.kind}: ${c.reason}`, now);
+        await this.db.run("INSERT INTO memory_edges (from_memory, to_memory, relation, reason, created_at) VALUES (?, ?, 'contradicts', ?, ?)", c.newerId, c.memoryId, `${c.kind}: ${c.reason}`, now);
         // Update only the staleness projection on the older row. Status, content
         // and validity are untouched: contradiction never invalidates by itself.
-        const older = this.getMemory(c.memoryId);
+        const older = await this.getMemory(c.memoryId);
         if (older) {
           const ageDays = Math.max(0, (Date.parse(now) - Date.parse(older.createdAt)) / 86_400_000);
           const stale = round(Math.max(older.scores.staleness, stalenessScore(c.kind, c.confidence, ageDays)), 3);
-          this.db
-            .prepare("UPDATE memories SET scores_json = ? WHERE id = ?")
-            .run(JSON.stringify({ ...older.scores, staleness: stale }), older.id);
+          await this.db.run("UPDATE memories SET scores_json = ? WHERE id = ?", JSON.stringify({ ...older.scores, staleness: stale }), older.id);
         }
         reviewItems.push(
-          this.insertReview({
+          await this.insertReview({
             memoryId: c.memoryId,
             relatedId: c.newerId,
             kind: "contradiction",
@@ -1418,7 +1413,7 @@ export class LumindClient {
             at: now,
           }),
         );
-        this.append("memory", c.memoryId, "memory.contradiction_flagged", { by: c.newerId, kind: c.kind, confidence: c.confidence, source: c.source ?? "rules" }, now);
+        await this.append("memory", c.memoryId, "memory.contradiction_flagged", { by: c.newerId, kind: c.kind, confidence: c.confidence, source: c.source ?? "rules" }, now);
       }
       for (const je of judgeEvents) {
         const event =
@@ -1427,7 +1422,7 @@ export class LumindClient {
             : je.status === "skipped_budget"
               ? "memory.contradiction_judge_skipped"
               : "memory.contradiction_judge_failed";
-        this.append("memory", je.candidate.memoryId, event, {
+        await this.append("memory", je.candidate.memoryId, event, {
           by: je.candidate.newerId,
           source: "judge",
           ...(je.verdict ? { verdict: je.verdict } : {}),
@@ -1436,7 +1431,7 @@ export class LumindClient {
         }, now);
       }
 
-      this.append("memory", id, "memory.remembered", {
+      await this.append("memory", id, "memory.remembered", {
         kind: memory.kind,
         scopeKey: sk,
         contentHash: hash,
@@ -1456,9 +1451,9 @@ export class LumindClient {
 
     let distilled: Memory[] | undefined;
     if (this.memoryDistiller && opts.distill !== false && result.memory.content.length >= 20) {
-      const callsToday = this.countDistillCallsToday(now);
+      const callsToday = await this.countDistillCallsToday(now);
       if (callsToday >= this.distillLimits.maxPerDay) {
-        this.append("memory", result.memory.id, "memory.distill_skipped", { reason: "maxPerDay", callsToday, limit: this.distillLimits.maxPerDay }, now);
+        await this.append("memory", result.memory.id, "memory.distill_skipped", { reason: "maxPerDay", callsToday, limit: this.distillLimits.maxPerDay }, now);
       } else {
         try {
           let previousTurn: string | null = null;
@@ -1466,9 +1461,7 @@ export class LumindClient {
           const chunkParent = typeof meta?.chunkParent === "string" ? meta.chunkParent : null;
           const chunkIndex = typeof meta?.chunkIndex === "number" ? meta.chunkIndex : null;
           if (chunkParent && chunkIndex && chunkIndex > 0) {
-            const prev = this.db.prepare(
-              "SELECT content FROM memories WHERE status = 'active' AND json_extract(metadata_json, '$.chunkParent') = ? AND json_extract(metadata_json, '$.chunkIndex') = ? LIMIT 1"
-            ).get(chunkParent, chunkIndex - 1) as { content: string } | undefined;
+            const prev = await this.db.get<{ content: string }>("SELECT content FROM memories WHERE status = 'active' AND json_extract(metadata_json, '$.chunkParent') = ? AND json_extract(metadata_json, '$.chunkIndex') = ? LIMIT 1", chunkParent, chunkIndex - 1);
             previousTurn = prev?.content?.slice(0, 500) ?? null;
           }
           const refDate = (typeof meta?.sessionDate === "string" ? meta.sessionDate : null) ?? result.memory.validAt ?? null;
@@ -1482,7 +1475,7 @@ export class LumindClient {
           });
           distilled = await this.persistDistilledChildren(result.memory, raw, now);
         } catch (err) {
-          this.append("memory", result.memory.id, "memory.distill_failed", { message: err instanceof Error ? err.message : String(err) }, now);
+          await this.append("memory", result.memory.id, "memory.distill_failed", { message: err instanceof Error ? err.message : String(err) }, now);
         }
       }
     }
@@ -1511,11 +1504,11 @@ export class LumindClient {
     }
     const k = Math.max(1, Math.min(100, Math.floor(request.k ?? 10)));
     const now = this.now();
-    let memories = this.activeMemories(request.scope);
+    let memories = await this.activeMemories(request.scope);
     if (request.includeNonActive) {
       const { clauses, params } = this.scopeWhere(request.scope);
       const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-      const rows = this.db.prepare(`SELECT * FROM memories ${where}`).all(...params) as MemoryRow[];
+      const rows = await this.db.all<MemoryRow>(`SELECT * FROM memories ${where}`, ...params);
       memories = rows.map((r) => this.rowToMemory(r));
     }
     if (request.kinds && request.kinds.length > 0) {
@@ -1531,7 +1524,7 @@ export class LumindClient {
       paths: { bm25: round(r.bm25, 3), vector: round(r.vector, 3) },
       reason: `${ranking.method}: rank ${r.bm25Rank === 0 ? "-" : r.bm25Rank} by bm25, ${r.vectorRank === 0 ? "-" : r.vectorRank} by vector`,
     }));
-    if (!request.includeNonActive) this.touch(hits.map((h) => h.memory.id), now);
+    if (!request.includeNonActive) await this.touch(hits.map((h) => h.memory.id), now);
     return hits;
   }
 
@@ -1600,7 +1593,7 @@ export class LumindClient {
     }
 
     const scope = request.scope;
-    const allActive = this.activeMemories(scope);
+    const allActive = await this.activeMemories(scope);
     const scanCapped = allActive.length > this.maxActiveScan;
     const active = scanCapped ? allActive.slice(0, this.maxActiveScan) : allActive;
     const byMemory = await this.ensureVectors(active);
@@ -1631,7 +1624,7 @@ export class LumindClient {
     const byId = new Map(base.map((r) => [r.memory.id, r]));
     for (const hit of adapterHits) {
       if (!byId.has(hit.memoryId)) {
-        const memory = this.getMemory(hit.memoryId);
+        const memory = await this.getMemory(hit.memoryId);
         if (memory && memory.status === "active" && scopeMatches(memory.scope, scope)) {
           if (!byMemory.has(memory.id)) {
             const [vector] = await this.embedTexts([memory.content]);
@@ -1734,9 +1727,7 @@ export class LumindClient {
           for (let i = 0; i < ids.length; i += chunkSize) {
             const slice = ids.slice(i, i + chunkSize);
             const ph = slice.map(() => "?").join(",");
-            const factRows = this.db
-              .prepare(`SELECT memory_id, value_text, object FROM memory_facts WHERE memory_id IN (${ph}) AND invalid_at IS NULL`)
-              .all(...slice) as { memory_id: string; value_text: string | null; object: string | null }[];
+            const factRows = await this.db.all(`SELECT memory_id, value_text, object FROM memory_facts WHERE memory_id IN (${ph}) AND invalid_at IS NULL`, ...slice) as { memory_id: string; value_text: string | null; object: string | null }[];
             for (const r of factRows) {
               const arr = byIdFacts.get(r.memory_id) ?? [];
               if (r.value_text) arr.push(r.value_text.toLowerCase());
@@ -1768,9 +1759,7 @@ export class LumindClient {
         const scopeSql = clauses.length ? clauses.map((cl) => `m.${cl}`).join(" AND ") : "1=1";
         const factConds = factTerms.map(() => "(LOWER(f.value_text) LIKE ? OR LOWER(COALESCE(f.object, '')) LIKE ?)").join(" OR ");
         const likeParams = factTerms.flatMap((t) => [`%${t}%`, `%${t}%`]);
-        const factCandidates = this.db
-          .prepare(
-            `SELECT f.memory_id AS id, COUNT(*) AS hit_count
+        const factCandidates = await this.db.all(`SELECT f.memory_id AS id, COUNT(*) AS hit_count
              FROM memory_facts f
              JOIN memories m ON m.id = f.memory_id
              WHERE f.invalid_at IS NULL
@@ -1781,9 +1770,7 @@ export class LumindClient {
              GROUP BY f.memory_id
              HAVING COUNT(*) >= ?
              ORDER BY hit_count DESC
-             LIMIT ${routeLimit}`,
-          )
-          .all(...factKinds, ...likeParams, ...params, minDistinctHits) as { id: string; hit_count: number | bigint }[];
+             LIMIT ${routeLimit}`, ...factKinds, ...likeParams, ...params, minDistinctHits) as { id: string; hit_count: number | bigint }[];
 
         const seenIds = new Set(candidates.map((c) => c.memory.id));
         const maxHits = Math.max(1, ...factCandidates.map((r) => Number(r.hit_count)));
@@ -1791,7 +1778,7 @@ export class LumindClient {
         for (const row of factCandidates) {
           const id = String(row.id);
           if (seenIds.has(id)) continue;
-          const mem = activeById.get(id) ?? this.getMemory(id);
+          const mem = activeById.get(id) ?? await this.getMemory(id);
           if (!mem || mem.status !== "active" || !scopeMatches(mem.scope, scope)) continue;
           if (!byMemory.has(mem.id)) missingMems.push(mem);
           const normHit = Number(row.hit_count) / maxHits;
@@ -1933,7 +1920,7 @@ export class LumindClient {
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
           .slice(0, 20)
       : [...active].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 20);
-    const suppressed = this.suppressionMap(scope);
+    const suppressed = await this.suppressionMap(scope);
     this.packCounter += 1;
     const reqId = requestId(`${now}|${request.query}|${request.budgetTokens}|${this.packCounter}`);
     const useChronological = request.placement === undefined && plan.needsChronology;
@@ -2009,46 +1996,32 @@ export class LumindClient {
       answerStyle: request.answerStyle,
     });
 
-    this.db
-      .prepare("INSERT INTO retrieval_events (id, query_hash, budget_tokens, used_tokens, manifest_json, at) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(reqId, contentHash(request.query), request.budgetTokens, packed.tokens, JSON.stringify(packed.manifest), now);
+    await this.db.run("INSERT INTO retrieval_events (id, query_hash, budget_tokens, used_tokens, manifest_json, at) VALUES (?, ?, ?, ?, ?, ?)", reqId, contentHash(request.query), request.budgetTokens, packed.tokens, JSON.stringify(packed.manifest), now);
 
-    const itemStmt = this.db.prepare(
-      `INSERT INTO retrieval_items (retrieval_event_id, memory_id, rank, score, section, included, reason, tokens)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
+    const itemSql = `INSERT INTO retrieval_items (retrieval_event_id, memory_id, rank, score, section, included, reason, tokens)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
     for (const item of packed.items) {
-      itemStmt.run(reqId, item.memoryId, item.rank, item.score, item.section, 1, item.reason, item.tokens);
+      await this.db.run(itemSql, reqId, item.memoryId, item.rank, item.score, item.section, 1, item.reason, item.tokens);
     }
     for (const ex of packed.manifest.excluded) {
-      itemStmt.run(reqId, ex.memoryId, null, null, null, 0, `${ex.reason}: ${ex.detail}`, null);
+      await this.db.run(itemSql, reqId, ex.memoryId, null, null, null, 0, `${ex.reason}: ${ex.detail}`, null);
     }
-    this.append("retrieval", reqId, "retrieval.packed", {
+    await this.append("retrieval", reqId, "retrieval.packed", {
       budget: request.budgetTokens,
       used: packed.tokens,
       method: ranking.method,
       included: packed.items.length,
       excluded: packed.manifest.excluded.length,
     }, now);
-    this.touch(packed.items.map((i) => i.memoryId), now);
+    await this.touch(packed.items.map((i) => i.memoryId), now);
     return packed;
   }
 
   // Contradiction suppression is a read-time decision: both memories stay
   // active in the ledger; the packer just prefers the newer one in context.
-  private suppressionMap(scope?: Scope): Map<string, { byId: string; reason: string }> {
+  private async suppressionMap(scope?: Scope): Promise<Map<string, { byId: string; reason: string }>> {
     const out = new Map<string, { byId: string; reason: string }>();
-    const edges = this.db
-      .prepare(
-        `SELECT e.from_memory, e.to_memory, e.reason,
-                f.scope_json AS from_scope, f.created_at AS from_created,
-                t.scope_json AS to_scope, t.created_at AS to_created
-         FROM memory_edges e
-         JOIN memories f ON f.id = e.from_memory AND f.status = 'active'
-         JOIN memories t ON t.id = e.to_memory AND t.status = 'active'
-         WHERE e.relation = 'contradicts'`,
-      )
-      .all() as {
+    const edges = await this.db.all<{
         from_memory: string;
         to_memory: string;
         reason: string | null;
@@ -2056,7 +2029,13 @@ export class LumindClient {
         from_created: string;
         to_scope: string;
         to_created: string;
-      }[];
+      }>(`SELECT e.from_memory, e.to_memory, e.reason,
+                f.scope_json AS from_scope, f.created_at AS from_created,
+                t.scope_json AS to_scope, t.created_at AS to_created
+         FROM memory_edges e
+         JOIN memories f ON f.id = e.from_memory AND f.status = 'active'
+         JOIN memories t ON t.id = e.to_memory AND t.status = 'active'
+         WHERE e.relation = 'contradicts'`);
     for (const edge of edges) {
       const fromScope = fromJson<Scope>(edge.from_scope, {});
       const toScope = fromJson<Scope>(edge.to_scope, {});
@@ -2076,27 +2055,15 @@ export class LumindClient {
    * past retrievals, reviews and ledger events.
    */
   async inspect(id: string): Promise<InspectReport> {
-    const memory = this.getMemoryOrThrow(id);
-    const versions = this.db
-      .prepare("SELECT * FROM memory_versions WHERE memory_id = ? ORDER BY version ASC, id ASC")
-      .all(id) as { version: number; content: string; content_hash: string; changed_by: string; reason: string; created_at: string }[];
-    const edges = this.db
-      .prepare("SELECT * FROM memory_edges WHERE from_memory = ? OR to_memory = ? ORDER BY id DESC")
-      .all(id, id) as { from_memory: string; to_memory: string; relation: string; reason: string | null; created_at: string }[];
-    const retrievals = this.db
-      .prepare(
-        `SELECT ri.*, re.at AS event_at, re.query_hash
+    const memory = await this.getMemoryOrThrow(id);
+    const versions = await this.db.all("SELECT * FROM memory_versions WHERE memory_id = ? ORDER BY version ASC, id ASC", id) as { version: number; content: string; content_hash: string; changed_by: string; reason: string; created_at: string }[];
+    const edges = await this.db.all("SELECT * FROM memory_edges WHERE from_memory = ? OR to_memory = ? ORDER BY id DESC", id, id) as { from_memory: string; to_memory: string; relation: string; reason: string | null; created_at: string }[];
+    const retrievals = await this.db.all(`SELECT ri.*, re.at AS event_at, re.query_hash
          FROM retrieval_items ri JOIN retrieval_events re ON re.id = ri.retrieval_event_id
-         WHERE ri.memory_id = ? ORDER BY re.at DESC, ri.rank ASC LIMIT 20`,
-      )
-      .all(id) as { retrieval_event_id: string; memory_id: string; rank: number | null; score: number | null; section: string | null; included: number; reason: string | null; tokens: number | null; event_at: string; query_hash: string }[];
-    const reviews = this.db
-      .prepare("SELECT * FROM reviews WHERE memory_id = ? OR related_id = ? ORDER BY id DESC")
-      .all(id, id) as ReviewRow[];
-    const ledger = this.db
-      .prepare("SELECT * FROM ledger_events WHERE entity_id = ? ORDER BY id DESC LIMIT 20")
-      .all(id) as { id: number; event: string; actor: string; at: string; payload_json: string }[];
-    const retrievalCount = countBy(
+         WHERE ri.memory_id = ? ORDER BY re.at DESC, ri.rank ASC LIMIT 20`, id) as { retrieval_event_id: string; memory_id: string; rank: number | null; score: number | null; section: string | null; included: number; reason: string | null; tokens: number | null; event_at: string; query_hash: string }[];
+    const reviews = await this.db.all("SELECT * FROM reviews WHERE memory_id = ? OR related_id = ? ORDER BY id DESC", id, id) as ReviewRow[];
+    const ledger = await this.db.all("SELECT * FROM ledger_events WHERE entity_id = ? ORDER BY id DESC LIMIT 20", id) as { id: number; event: string; actor: string; at: string; payload_json: string }[];
+    const retrievalCount = await countByAsync(
       this.db,
       "SELECT COUNT(*) AS n FROM retrieval_items WHERE memory_id = ?",
       id,
@@ -2150,9 +2117,7 @@ export class LumindClient {
       values.unshift(status);
     }
     const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
-    const rows = this.db
-      .prepare(`SELECT * FROM memories ${where} ORDER BY created_at DESC, id DESC LIMIT ?`)
-      .all(...values, limit) as MemoryRow[];
+    const rows = await this.db.all(`SELECT * FROM memories ${where} ORDER BY created_at DESC, id DESC LIMIT ?`, ...values, limit) as MemoryRow[];
     return rows.map((r) => this.rowToMemory(r));
   }
 
@@ -2163,11 +2128,15 @@ export class LumindClient {
   async ledger(opts: { limit?: number; entityId?: string; afterId?: number } = {}): Promise<LedgerEventView[]> {
     const limit = Math.max(1, Math.min(1000, Math.floor(opts.limit ?? 100)));
     const afterId = Math.max(0, Math.floor(opts.afterId ?? 0));
-    const rows = (
-      opts.entityId
-        ? this.db.prepare("SELECT * FROM ledger_events WHERE entity_id = ? AND id > ? ORDER BY id ASC LIMIT ?").all(opts.entityId, afterId, limit)
-        : this.db.prepare("SELECT * FROM ledger_events WHERE id > ? ORDER BY id ASC LIMIT ?").all(afterId, limit)
-    ) as { id: number; entity: string; entity_id: string; event: string; payload_json: string; actor: string; at: string }[];
+    const rows = opts.entityId
+      ? await this.db.all<{ id: number; entity: string; entity_id: string; event: string; payload_json: string; actor: string; at: string }>(
+          "SELECT * FROM ledger_events WHERE entity_id = ? AND id > ? ORDER BY id ASC LIMIT ?",
+          opts.entityId, afterId, limit,
+        )
+      : await this.db.all<{ id: number; entity: string; entity_id: string; event: string; payload_json: string; actor: string; at: string }>(
+          "SELECT * FROM ledger_events WHERE id > ? ORDER BY id ASC LIMIT ?",
+          afterId, limit,
+        );
     return rows.map((r) => ({
       id: r.id,
       entity: r.entity,
@@ -2188,7 +2157,7 @@ export class LumindClient {
     if (!opts || typeof opts.reason !== "string" || opts.reason.trim().length === 0) {
       throw new LumindError("invalid_request", "forget: a reason is required");
     }
-    const memory = this.getMemoryOrThrow(id);
+    const memory = await this.getMemoryOrThrow(id);
     if (memory.legalHold || this.policy.legalHold) {
       throw new LumindError("policy_denied", `memory ${id} is under legal hold`, { details: { id } });
     }
@@ -2197,32 +2166,24 @@ export class LumindClient {
     }
     const mode = opts.mode ?? "soft";
     const cascadedIds: string[] = [];
-    inTransaction(this.db, () => {
-      const childRows = this.db.prepare(
-        "SELECT id FROM memories WHERE derived_from = ? AND status = 'active'"
-      ).all(id) as { id: string }[];
-      const forgetOne = (targetId: string, reason: string) => {
+    await this.db.transaction(async () => {
+      const childRows = await this.db.all<{ id: string }>("SELECT id FROM memories WHERE derived_from = ? AND status = 'active'", id);
+      const forgetOne = async (targetId: string, reason: string) => {
         if (mode === "hard") {
-          this.db
-            .prepare(
-              `UPDATE memories SET status = 'forgotten', content = '[forgotten]', metadata_json = '{}',
-               source_json = NULL, expired_at = ?, invalid_at = ? WHERE id = ?`,
-            )
-            .run(now, now, targetId);
-          this.db.prepare("DELETE FROM memory_embeddings WHERE memory_id = ?").run(targetId);
-          this.append("memory", targetId, "memory.forgotten", { reason, mode: "hard" }, now);
+          await this.db.run(`UPDATE memories SET status = 'forgotten', content = '[forgotten]', metadata_json = '{}',
+               source_json = NULL, expired_at = ?, invalid_at = ? WHERE id = ?`, now, now, targetId);
+          await this.db.run("DELETE FROM memory_embeddings WHERE memory_id = ?", targetId);
+          await this.append("memory", targetId, "memory.forgotten", { reason, mode: "hard" }, now);
         } else {
-          this.db
-            .prepare("UPDATE memories SET status = 'forgotten', expired_at = ?, invalid_at = ? WHERE id = ?")
-            .run(now, now, targetId);
-          this.append("memory", targetId, "memory.forgotten", { reason, mode: "soft" }, now);
+          await this.db.run("UPDATE memories SET status = 'forgotten', expired_at = ?, invalid_at = ? WHERE id = ?", now, now, targetId);
+          await this.append("memory", targetId, "memory.forgotten", { reason, mode: "soft" }, now);
         }
-        this.recordPolicyDecisions(targetId, [{ policy: "forget", decision: "allow", reason: `${mode} forget: ${reason}` }], now);
+        await this.recordPolicyDecisions(targetId, [{ policy: "forget", decision: "allow", reason: `${mode} forget: ${reason}` }], now);
       };
 
-      forgetOne(id, opts.reason);
+      await forgetOne(id, opts.reason);
       for (const child of childRows) {
-        forgetOne(child.id, `cascaded from parent ${id}: ${opts.reason}`);
+        await forgetOne(child.id, `cascaded from parent ${id}: ${opts.reason}`);
         cascadedIds.push(child.id);
       }
     });
@@ -2236,33 +2197,29 @@ export class LumindClient {
   async review(filter: { status?: ReviewStatus; limit?: number } = {}): Promise<ReviewItem[]> {
     const status = filter.status ?? "open";
     const limit = Math.max(1, Math.min(200, Math.floor(filter.limit ?? 50)));
-    const rows = this.db
-      .prepare("SELECT * FROM reviews WHERE status = ? ORDER BY id DESC LIMIT ?")
-      .all(status, limit) as ReviewRow[];
+    const rows = await this.db.all("SELECT * FROM reviews WHERE status = ? ORDER BY id DESC LIMIT ?", status, limit) as ReviewRow[];
     return rows.map((r) => this.reviewRow(r));
   }
 
   // Replace one memory's content with its redacted form: bump the version,
   // drop the now-stale embedding, record a version row and a ledger event.
   // Sensitivity returns to "normal" only when no PII spans remain.
-  private redactMemoryContent(
+  private async redactMemoryContent(
     target: Memory,
     redactedText: string,
     matches: PiiMatch[],
     reason: string,
     changedBy: string,
     at: string,
-  ): Memory {
+  ): Promise<Memory> {
     const newHash = contentHash(redactedText);
     const sensitivity = scanPii(redactedText).length > 0 ? target.sensitivity : "normal";
-    this.db
-      .prepare("UPDATE memories SET content = ?, content_hash = ?, version = version + 1, sensitivity = ? WHERE id = ?")
-      .run(redactedText, newHash, sensitivity, target.id);
+    await this.db.run("UPDATE memories SET content = ?, content_hash = ?, version = version + 1, sensitivity = ? WHERE id = ?", redactedText, newHash, sensitivity, target.id);
     // The old vector no longer matches the content; the next read re-embeds.
-    this.db.prepare("DELETE FROM memory_embeddings WHERE memory_id = ?").run(target.id);
-    const updated = this.getMemoryOrThrow(target.id);
-    this.insertVersion(updated, changedBy, `redacted ${matches.length} PII span(s)`, at);
-    this.append("memory", target.id, "memory.redacted", { spans: matches.map((m) => m.type), reason }, at);
+    await this.db.run("DELETE FROM memory_embeddings WHERE memory_id = ?", target.id);
+    const updated = await this.getMemoryOrThrow(target.id);
+    await this.insertVersion(updated, changedBy, `redacted ${matches.length} PII span(s)`, at);
+    await this.append("memory", target.id, "memory.redacted", { spans: matches.map((m) => m.type), reason }, at);
     return updated;
   }
 
@@ -2274,7 +2231,7 @@ export class LumindClient {
     const now = this.now();
     const numeric = Number(reviewIdValue.replace(/^rev_/, ""));
     if (!Number.isInteger(numeric)) throw new LumindError("invalid_request", `invalid review id ${reviewIdValue}`);
-    const row = this.db.prepare("SELECT * FROM reviews WHERE id = ?").get(numeric) as ReviewRow | undefined;
+    const row = await this.db.get<ReviewRow>("SELECT * FROM reviews WHERE id = ?", numeric);
     if (!row) throw new LumindError("not_found", `review ${reviewIdValue} not found`);
     if (row.status !== "open") throw new LumindError("conflict", `review ${reviewIdValue} is already resolved`);
     const review = this.reviewRow(row);
@@ -2287,14 +2244,14 @@ export class LumindClient {
       await this.forget(review.memoryId, { reason });
       resolution = `forgot ${review.memoryId}`;
     } else if (action === "supersede") {
-      const target = this.getMemoryOrThrow(review.memoryId);
+      const target = await this.getMemoryOrThrow(review.memoryId);
       if (target.status !== "active") throw new LumindError("conflict", `memory ${target.id} is not active`);
-      this.db.prepare("UPDATE memories SET status = 'superseded', invalid_at = ? WHERE id = ?").run(now, target.id);
-      this.append("memory", target.id, "memory.superseded", { by: review.relatedId, reason }, now);
-      this.recordPolicyDecisions(target.id, [{ policy: "review", decision: "allow", reason: `superseded via ${reviewIdValue}: ${reason}` }], now);
+      await this.db.run("UPDATE memories SET status = 'superseded', invalid_at = ? WHERE id = ?", now, target.id);
+      await this.append("memory", target.id, "memory.superseded", { by: review.relatedId, reason }, now);
+      await this.recordPolicyDecisions(target.id, [{ policy: "review", decision: "allow", reason: `superseded via ${reviewIdValue}: ${reason}` }], now);
       resolution = `superseded by ${review.relatedId}`;
     } else if (action === "redact") {
-      const target = this.getMemoryOrThrow(review.memoryId);
+      const target = await this.getMemoryOrThrow(review.memoryId);
       const redacted = redactPii(target.content);
       this.redactMemoryContent(target, redacted.text, redacted.matches, reason, "review", now);
       resolution = `redacted ${redacted.matches.length} span(s)`;
@@ -2302,13 +2259,11 @@ export class LumindClient {
       throw new LumindError("invalid_request", `unknown review action ${String(action)}`);
     }
 
-    this.db
-      .prepare("UPDATE reviews SET status = 'resolved', resolved_at = ?, resolution = ? WHERE id = ?")
-      .run(now, resolution, numeric);
-    this.append("review", reviewIdValue, "review.resolved", { action, reason, resolution }, now);
+    await this.db.run("UPDATE reviews SET status = 'resolved', resolved_at = ?, resolution = ? WHERE id = ?", now, resolution, numeric);
+    await this.append("review", reviewIdValue, "review.resolved", { action, reason, resolution }, now);
 
-    if (action === "forget") return this.getMemoryOrThrow(review.relatedId ?? review.memoryId);
-    return this.getMemoryOrThrow(review.memoryId);
+    if (action === "forget") return await this.getMemoryOrThrow(review.relatedId ?? review.memoryId);
+    return await this.getMemoryOrThrow(review.memoryId);
   }
 
   // Retention simulation is read-only: it never deletes. FINDINGS E1 says
@@ -2318,10 +2273,10 @@ export class LumindClient {
    * Read-only what-if: apply a capacity limit with utility or FIFO ranking and
    * report what would be kept or forgotten. Never deletes anything.
    */
-  private retentionItems(scope?: Scope) {
+  private async retentionItems(scope?: Scope) {
     const { clauses, params } = this.scopeWhere(scope);
     const where = ["status = 'active'", ...clauses].join(" AND ");
-    const rows = this.db.prepare(`SELECT * FROM memories WHERE ${where}`).all(...params) as MemoryRow[];
+    const rows = await this.db.all<MemoryRow>(`SELECT * FROM memories WHERE ${where}`, ...params);
     return rows.map((row) => {
       const m = this.rowToMemory(row);
       return {
@@ -2341,7 +2296,7 @@ export class LumindClient {
     if (!Number.isFinite(opts.capacity) || opts.capacity < 0) {
       throw new LumindError("invalid_request", "simulateRetention: capacity must be >= 0");
     }
-    return simulateRetention(this.retentionItems(opts.scope), {
+    return simulateRetention(await this.retentionItems(opts.scope), {
       capacity: Math.floor(opts.capacity),
       now: this.now(),
       policy: opts.policy ?? "utility",
@@ -2371,7 +2326,7 @@ export class LumindClient {
     const simulation = await this.simulateRetention(opts);
     const held = new Set<string>();
     for (const candidate of simulation.wouldForget) {
-      const memory = this.getMemory(candidate.id);
+      const memory = await this.getMemory(candidate.id);
       if (memory?.legalHold || this.policy.legalHold) held.add(candidate.id);
     }
     const skippedLegalHold = [...held];
@@ -2400,7 +2355,7 @@ export class LumindClient {
       await this.forget(candidate.id, { reason, mode });
       forgotten.push(candidate.id);
     }
-    this.append(
+    await this.append(
       "retention",
       `policy:${simulation.policy}`,
       "retention.enforced",
@@ -2425,15 +2380,13 @@ export class LumindClient {
     if (typeof id !== "string" || id.length === 0) {
       throw new LumindError("invalid_request", "get: id must be a non-empty string");
     }
-    return this.getMemoryOrThrow(id);
+    return await this.getMemoryOrThrow(id);
   }
 
   /** The version chain of one memory, oldest first. Throws not_found when missing. */
   async history(id: string): Promise<MemoryVersion[]> {
-    this.getMemoryOrThrow(id);
-    const rows = this.db
-      .prepare("SELECT * FROM memory_versions WHERE memory_id = ? ORDER BY version ASC, id ASC")
-      .all(id) as { version: number; content: string; content_hash: string; changed_by: string; reason: string; created_at: string }[];
+    await this.getMemoryOrThrow(id);
+    const rows = await this.db.all("SELECT * FROM memory_versions WHERE memory_id = ? ORDER BY version ASC, id ASC", id) as { version: number; content: string; content_hash: string; changed_by: string; reason: string; created_at: string }[];
     return rows.map((v) => ({
       version: v.version,
       content: v.content,
@@ -2456,7 +2409,7 @@ export class LumindClient {
     if (fields !== undefined && (!Array.isArray(fields) || fields.some((f) => typeof f !== "string" || f.length === 0))) {
       throw new LumindError("invalid_request", "redact: fields must be an array of non-empty strings");
     }
-    const target = this.getMemoryOrThrow(id);
+    const target = await this.getMemoryOrThrow(id);
     if (target.status === "forgotten") {
       throw new LumindError("conflict", `memory ${id} is forgotten and has no content to redact`, { details: { id } });
     }
@@ -2471,7 +2424,7 @@ export class LumindClient {
     }
     redactedText += target.content.slice(cursor);
     const reason = opts.reason ?? "redact() requested";
-    const updated = inTransaction(this.db, () =>
+    const updated = await this.db.transaction(async () =>
       this.redactMemoryContent(target, redactedText, matches, reason, "sdk", this.now()),
     );
     await this.adapterWrite(updated);
@@ -2484,13 +2437,13 @@ export class LumindClient {
    * and a score defined as the mean quality score of the scoped memories
    * (1 when there are none).
    */
-  health(scope?: Scope): HealthReport {
-    const rows = this.db.prepare("SELECT * FROM memories").all() as MemoryRow[];
+  async health(scope?: Scope): Promise<HealthReport> {
+    const rows = await this.db.all<MemoryRow>("SELECT * FROM memories");
     const memories = rows.map((r) => this.rowToMemory(r)).filter((m) => scopeMatches(m.scope, scope));
     const byStatus: Record<string, number> = {};
     for (const m of memories) byStatus[m.status] = (byStatus[m.status] ?? 0) + 1;
     const scopedIds = new Set(memories.map((m) => m.id));
-    const openReviews = this.db.prepare("SELECT * FROM reviews WHERE status = 'open'").all() as ReviewRow[];
+    const openReviews = await this.db.all<ReviewRow>("SELECT * FROM reviews WHERE status = 'open'");
     const countOpen = (kind: string) =>
       openReviews.filter((r) => r.kind === kind && scopedIds.has(r.memory_id)).length;
     const total = memories.length;
@@ -2517,9 +2470,7 @@ export class LumindClient {
   /** Read a stored pack manifest by request id (from retrieval_events). */
   async getManifest(requestId: string): Promise<Manifest | null> {
     if (!requestId) throw new LumindError("invalid_request", "getManifest: requestId is required");
-    const row = this.db
-      .prepare("SELECT manifest_json FROM retrieval_events WHERE id = ?")
-      .get(requestId) as { manifest_json: string } | undefined;
+    const row = await this.db.get("SELECT manifest_json FROM retrieval_events WHERE id = ?", requestId) as { manifest_json: string } | undefined;
     if (!row) return null;
     return fromJson<Manifest | null>(row.manifest_json, null);
   }
@@ -2527,9 +2478,7 @@ export class LumindClient {
   /** List stored pack manifests, newest first. Each entry includes the manifest. */
   async listManifests(opts: { limit?: number } = {}): Promise<{ requestId: string; at: string; query: string; budget: number; used: number; costUsd: number; manifest: Manifest }[]> {
     const limit = Math.max(1, Math.min(opts.limit ?? 50, 500));
-    const rows = this.db
-      .prepare("SELECT id, at, manifest_json FROM retrieval_events ORDER BY at DESC, id DESC LIMIT ?")
-      .all(limit) as { id: string; at: string; manifest_json: string }[];
+    const rows = await this.db.all("SELECT id, at, manifest_json FROM retrieval_events ORDER BY at DESC, id DESC LIMIT ?", limit) as { id: string; at: string; manifest_json: string }[];
     const out: { requestId: string; at: string; query: string; budget: number; used: number; costUsd: number; manifest: Manifest }[] = [];
     for (const row of rows) {
       const manifest = fromJson<Manifest | null>(row.manifest_json, null);
@@ -2564,14 +2513,14 @@ export class LumindClient {
     const scope = opts.scope;
     const [memories, reviews, manifests, ledger] = await Promise.all([
       this.list({ scope, status: "all", limit: 5000 }),
-      this.review({ status: "open", limit: 500 }),
+      await this.review({ status: "open", limit: 500 }),
       this.listManifests({ limit: opts.limitManifests ?? 50 }),
-      this.ledger({ limit: opts.limitLedger ?? 500 }),
+      await this.ledger({ limit: opts.limitLedger ?? 500 }),
     ]);
     return {
       exportedAt: this.now(),
       scope: scope ?? null,
-      health: this.health(scope),
+      health: await this.health(scope),
       memories,
       reviews,
       manifests,
@@ -2579,10 +2528,10 @@ export class LumindClient {
     };
   }
 
-  private allMemories(scope?: Scope): Memory[] {
+  private async allMemories(scope?: Scope): Promise<Memory[]> {
     const { clauses, params } = this.scopeWhere(scope);
     const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-    const rows = this.db.prepare(`SELECT * FROM memories ${where} ORDER BY created_at ASC, id ASC`).all(...params) as MemoryRow[];
+    const rows = await this.db.all<MemoryRow>(`SELECT * FROM memories ${where} ORDER BY created_at ASC, id ASC`, ...params);
     return rows.map((r) => this.rowToMemory(r)).filter((m) => scopeMatches(m.scope, scope));
   }
 
@@ -2597,7 +2546,7 @@ export class LumindClient {
    */
   async verifyProjection(opts: { scope?: Scope } = {}): Promise<VerifyProjectionReport> {
     const adapter = this.requireAdapter("verifyProjection");
-    const source = this.allMemories(opts.scope);
+    const source = await this.allMemories(opts.scope);
     const sourceById = new Map(source.map((m) => [m.id, m]));
     const missingInAdapter: string[] = [];
     const forgottenInAdapter: string[] = [];
@@ -2667,7 +2616,7 @@ export class LumindClient {
     const adapter = this.requireAdapter("reindexAdapter");
     const dryRun = opts.dryRun ?? false;
     const prune = opts.prune ?? true;
-    const source = this.allMemories(opts.scope);
+    const source = await this.allMemories(opts.scope);
     const keep = new Set<string>();
     let scanned = 0;
     let written = 0;
@@ -2718,7 +2667,7 @@ export class LumindClient {
 
     const report: ReindexReport = { dryRun, scope: opts.scope ?? null, scanned, written, deleted, skipped, errors };
     if (!dryRun) {
-      this.append("projection", this.adapter ? "adapter" : "none", "projection.reindexed", {
+      await this.append("projection", this.adapter ? "adapter" : "none", "projection.reindexed", {
         ...report,
         scope: opts.scope ?? null,
       }, this.now());
@@ -2739,9 +2688,7 @@ export class LumindClient {
     const batch = 500;
     let afterId = 0;
     for (;;) {
-      const rows = this.db
-        .prepare("SELECT * FROM ledger_events WHERE id > ? ORDER BY id ASC LIMIT ?")
-        .all(afterId, batch) as { id: number; entity: string; entity_id: string; event: string; payload_json: string; actor: string; at: string }[];
+      const rows = await this.db.all("SELECT * FROM ledger_events WHERE id > ? ORDER BY id ASC LIMIT ?", afterId, batch) as { id: number; entity: string; entity_id: string; event: string; payload_json: string; actor: string; at: string }[];
       if (rows.length === 0) return;
       for (const r of rows) {
         afterId = r.id;
@@ -2765,7 +2712,25 @@ export class LumindClient {
   }
 }
 
-/** Create a local embedded Lumind client backed by an SQLite ledger. */
-export function createLumind(options: CreateLumindOptions): LumindClient {
-  return new LumindClient(options);
+/** Create a Lumind client.
+ * - `{ dbPath }` -> local embedded SQLite (sync, no network)
+ * - `{ postgres }` -> direct Postgres/pgvector connection (lazy-connect)
+ * - `{ url, apiKey }` -> hosted Lumind SaaS (HTTP)
+ */
+export function createLumind(options: SqliteLumindOptions): LumindClient;
+export function createLumind(options: PostgresLumindOptions): LumindClient;
+export function createLumind(options: HostedLumindOptions): RemoteLumindClient;
+export function createLumind(options: CreateLumindOptions): LumindClient | RemoteLumindClient;
+export function createLumind(options: CreateLumindOptions): LumindClient | RemoteLumindClient {
+  if ("url" in options && "apiKey" in options) {
+    return new RemoteLumindClient({ url: options.url, apiKey: options.apiKey, fetchFn: options.fetchFn, headers: options.headers });
+  }
+  if ("postgres" in options) {
+    const pg = options.postgres;
+    const connectionString = typeof pg === "string" ? pg : pg.connectionString;
+    const pool = typeof pg === "object" && pg !== null ? (pg as any).pool : undefined;
+    const db = new PgLedgerDb({ connectionString, pool, tenantId: options.tenantId, projectId: options.projectId });
+    return new LumindClient({ ...(options as any), dbPath: ":memory:", _db: db });
+  }
+  return new LumindClient(options as SqliteLumindOptions);
 }
